@@ -1,0 +1,14 @@
+{
+  "name": "@auto-publish/csdn",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./src/index.mjs",
+  "bin": {
+    "csdn-publish": "./bin/csdn-publish.mjs"
+  },
+  "dependencies": {
+    "@auto-publish/publisher-core": "0.1.0"
+  },
+  "description": "CSDN 自动化发布空壳适配器与 CLI/MCP 契约（预留 Wechatsync/editor.csdn.net/md 增强器，不含 GPL 上游源码）",
+  "license": "MIT"
+}

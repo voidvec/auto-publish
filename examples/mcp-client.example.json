@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "juejin-publish": {
+      "command": "node",
+      "args": [
+        "./packages/juejin/bin/juejin-publish.mjs",
+        "mcp",
+        "--transport",
+        "stdio"
+      ]
+    }
+  }
+}

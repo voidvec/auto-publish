@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "platform": "juejin",
+  "extends": "common",
+  "require_taxonomy_whitelist": true,
+  "max_candidate_suggestions": 3,
+  "taxonomy_ttl_seconds": 86400,
+  "taxonomy_max_grace_seconds": 604800,
+  "taxonomy_max_shrink_ratio": 0.30,
+  "limits": {
+    "maxTitleLength": 100,
+    "maxBriefLength": 100,
+    "maxBodyLength": 120000,
+    "maxTagsCount": 3
+  }
+}

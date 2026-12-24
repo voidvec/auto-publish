@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "scope": "common",
+  "blocked_shortlink_domains": [
+    "t.cn",
+    "dwz.cn",
+    "url.cn",
+    "bit.ly",
+    "tinyurl.com",
+    "suo.im",
+    "mrw.so",
+    "mbd.pub",
+    "xiaobot.net"
+  ],
+  "tech_wx_allowlist": [
+    "wxwidgets",
+    "wxpython",
+    "wxapp",
+    "wxframe",
+    "wxwindow",
+    "wxc++",
+    "wxcore",
+    "wxbase",
+    "wxgtk",
+    "wxmsw",
+    "wxmac",
+    "wxapi",
+    "wxjs",
+    "wxpay_sdk"
+  ],
+  "superlative_patterns": [
+    "(?:全网|业内|史上|全球|行业)\\s*(?:第一|最强|最优|最佳|唯一|顶级)",
+    "(?:绝对|永久|保证)\\s*(?:有效|稳定|零风险|成功|不封号)",
+    "100%\\s*(?:有效|成功|通过|包过|治愈)"
+  ],
+  "wechat_diversion_patterns": [
+    "(?:加|联系|私信|关注|添加)(?:我|作者|博主|客服)?(?:的)?(?:微信|微信号|公众号|V信|wx|vx)\\s*(?:[:：号]?\\s*[a-zA-Z0-9_\\-]{3,})?",
+    "(?:微信号|微信\\s*[:：]|vx\\s*[:：]|wx\\s*[:：]|V信\\s*[:：])\\s*([a-zA-Z][a-zA-Z0-9_\\-]{3,})",
+    "(?:扫一扫|扫描|长按)(?:下方|下面)?(?:二维码|微信码)"
+  ],
+  "safe_ordinal_examples": [
+    "第一步",
+    "第一阶段",
+    "第一种"
+  ]
+}

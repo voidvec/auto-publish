@@ -1,0 +1,19 @@
+{
+  "account": "default",
+  "mode": "draft",
+  "dryRun": true,
+  "taxonomyPath": ".cache/juejin-taxonomy.json",
+  "ledgerPath": "~/.juejin-publish/ledger.json",
+  "credentialsDir": "~/.juejin-publish/accounts",
+  "imageCachePath": "~/.juejin-publish/image-cache.json",
+  "rateLimit": {
+    "rate": 1.5,
+    "burst": 2
+  },
+  "policy": {
+    "maxTitleLength": 100,
+    "maxBriefLength": 100,
+    "maxBodyLength": 120000,
+    "maxTagsCount": 3
+  }
+}

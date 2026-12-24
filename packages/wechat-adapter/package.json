@@ -1,0 +1,11 @@
+{
+  "name": "@auto-publish/wechat-adapter",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./src/index.mjs",
+  "dependencies": {
+    "@auto-publish/publisher-core": "0.1.0"
+  },
+  "description": "微信公众号薄壳适配器（仅封装外部 baoyu-post-to-wechat 调用契约，不包含任何上游源码）",
+  "license": "MIT"
+}

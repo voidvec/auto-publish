@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "platform": "csdn",
+  "extends": "common",
+  "strip_leading_html_comments": true,
+  "column_allowlist": [],
+  "column_allowlist_mode": "parameterized",
+  "enable_toc_default": false,
+  "limits": {
+    "maxTitleLength": 100,
+    "maxSummaryLength": 256,
+    "maxBodyLength": 120000,
+    "maxTagsCount": 5
+  }
+}

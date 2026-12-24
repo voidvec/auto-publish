@@ -1,0 +1,24 @@
+{
+  "name": "@auto-publish/publisher-core",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./src/index.mjs",
+  "exports": {
+    ".": "./src/index.mjs",
+    "./errors": "./src/utils/errors.mjs",
+    "./fs": "./src/utils/fs.mjs",
+    "./redact": "./src/utils/redact.mjs",
+    "./content": "./src/utils/content.mjs",
+    "./ledger": "./src/ledger/index.mjs",
+    "./auth": "./src/auth/index.mjs",
+    "./transport": "./src/transport/index.mjs",
+    "./browser": "./src/browser/index.mjs",
+    "./policy": "./src/policy/index.mjs",
+    "./mcp": "./src/mcp/index.mjs"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "description": "多平台自动化发布通用底座（零重依赖 ESM，无平台私有逻辑）",
+  "license": "MIT"
+}

@@ -1,0 +1,61 @@
+{
+  "schema_version": 1,
+  "synced_at": "2026-12-23T00:00:00.000Z",
+  "ttl_seconds": 86400,
+  "source_checksum": "sample-offline-checksum",
+  "categories": [
+    {
+      "category_id": "6809637767543259144",
+      "category_name": "后端",
+      "category_url": "backend"
+    },
+    {
+      "category_id": "6809637769959178254",
+      "category_name": "前端",
+      "category_url": "frontend"
+    },
+    {
+      "category_id": "6809637773935378440",
+      "category_name": "开发工具",
+      "category_url": "freebie"
+    }
+  ],
+  "tags": [
+    {
+      "tag_id": "6809640398105870343",
+      "tag_name": "C++",
+      "category_id": "6809637767543259144"
+    },
+    {
+      "tag_id": "6809640407484334093",
+      "tag_name": "架构",
+      "category_id": "6809637767543259144"
+    },
+    {
+      "tag_id": "6809640353902092295",
+      "tag_name": "Node.js",
+      "category_id": "6809637767543259144"
+    },
+    {
+      "tag_id": "6809640404791590925",
+      "tag_name": "JavaScript",
+      "category_id": "6809637769959178254"
+    },
+    {
+      "tag_id": "6809640387100024846",
+      "tag_name": "TypeScript",
+      "category_id": "6809637769959178254"
+    },
+    {
+      "tag_id": "6809640501776482317",
+      "tag_name": "Git",
+      "category_id": "6809637773935378440"
+    }
+  ],
+  "alias_map": {
+    "backend": "后端",
+    "cpp": "C++",
+    "node": "Node.js",
+    "ts": "TypeScript"
+  }
+}

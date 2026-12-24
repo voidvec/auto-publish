@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "platform": "zhihu",
+  "extends": "common",
+  "two_hop_link_allowlist": [
+    "github.com/voidvec/*",
+    "blog.c0ding.cc",
+    "voidvec.github.io"
+  ],
+  "require_ai_disclosure_ledger": true,
+  "ai_disclosure_options": [
+    "none",
+    "assisted",
+    "generated"
+  ],
+  "limits": {
+    "maxTitleLength": 100,
+    "maxBodyLength": 100000,
+    "maxTopicsCount": 3
+  }
+}
