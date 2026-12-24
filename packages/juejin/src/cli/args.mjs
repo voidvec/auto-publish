@@ -1,10 +1,10 @@
 /**
  * Minimal zero-dependency CLI argument parser supporting:
  *   - Subcommands: reconcile, mcp
- *   - Flags: --markdown, --account, --mode draft|publish, --dry-run, --no-dry-run,
- *            --force, --confirm-publish, --sync-taxonomy, --taxonomy, --ledger,
- *            --config, --transport stdio, --fingerprint, --resolution, --remote-id,
- *            --note, --help, --version
+ *   - Flags: --markdown, --account, --mode draft|publish, --writer mock|live,
+ *            --dry-run, --no-dry-run, --force, --confirm-publish, --sync-taxonomy,
+ *            --taxonomy, --ledger, --config, --transport stdio, --fingerprint,
+ *            --resolution, --remote-id, --note, --help, --version
  *
  * @param {string[]} argv
  */
@@ -16,6 +16,7 @@ export function parseArgs(argv) {
     markdown: null,
     account: null,
     mode: null,
+    writer: null,
     dryRun: null,
     force: false,
     confirmPublish: false,
@@ -66,6 +67,10 @@ export function parseArgs(argv) {
       parsed.mode = args[++i] ?? null;
     } else if (token.startsWith('--mode=')) {
       parsed.mode = token.slice('--mode='.length);
+    } else if (token === '--writer') {
+      parsed.writer = args[++i] ?? null;
+    } else if (token.startsWith('--writer=')) {
+      parsed.writer = token.slice('--writer='.length);
     } else if (token === '--taxonomy') {
       parsed.taxonomy = args[++i] ?? null;
     } else if (token.startsWith('--taxonomy=')) {

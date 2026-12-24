@@ -1,7 +1,23 @@
-import { RateLimitError, TransportError } from '../utils/errors.mjs';
+import {
+  AuthError,
+  PolicyBlockedError,
+  RateLimitError,
+  ReconcileRequiredError,
+  TransportError,
+} from '../utils/errors.mjs';
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isNonRetryableError(err) {
+  return (
+    err instanceof AuthError ||
+    err instanceof PolicyBlockedError ||
+    err instanceof RateLimitError ||
+    err instanceof ReconcileRequiredError ||
+    err?.noRetry === true
+  );
 }
 
 export class TokenBucket {
@@ -145,7 +161,7 @@ export class RateLimitedTransport {
         } catch (err) {
           lastErr = err;
           if (signal?.aborted) throw err;
-          if (err instanceof RateLimitError) throw err;
+          if (isNonRetryableError(err)) throw err;
           this.bucket.onThrottle();
           if (attempt < this.maxRetries) {
             await this.sleepFn(computeBackoffMs(attempt));

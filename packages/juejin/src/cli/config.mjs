@@ -4,6 +4,7 @@ import { expandHome, readJsonIfExists } from '@auto-publish/publisher-core';
 export const DEFAULT_CONFIG = Object.freeze({
   account: 'default',
   mode: 'draft',
+  writer: 'mock',
   dryRun: true,
   taxonomyPath: '.cache/juejin-taxonomy.json',
   ledgerPath: '~/.juejin-publish/ledger.json',
@@ -47,6 +48,7 @@ export async function loadMergedConfig(cliArgs, options = {}) {
     ...projectConfig,
     account: cliArgs.account ?? projectConfig.account ?? userConfig.account ?? DEFAULT_CONFIG.account,
     mode: cliArgs.mode ?? projectConfig.mode ?? userConfig.mode ?? DEFAULT_CONFIG.mode,
+    writer: cliArgs.writer ?? projectConfig.writer ?? userConfig.writer ?? DEFAULT_CONFIG.writer,
     dryRun:
       cliArgs.dryRun !== null && cliArgs.dryRun !== undefined
         ? cliArgs.dryRun

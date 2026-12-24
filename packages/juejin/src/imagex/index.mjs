@@ -82,6 +82,7 @@ export class MockImageXAdapter {
 
 export async function uploadLocalImages(images, options) {
   const uniqueSrcs = Array.from(new Set(images.filter((img) => img.isLocal).map((img) => img.src)));
+  if (uniqueSrcs.length === 0) return { urlMap: {}, results: [], allSucceeded: true };
   const dryRun = options.dryRun !== false;
   const adapter = options.adapter || (dryRun ? new MockImageXAdapter() : null);
   const cache = options.cache || new ImageUploadCache();
