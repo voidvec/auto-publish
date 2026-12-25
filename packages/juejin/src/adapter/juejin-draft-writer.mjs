@@ -251,10 +251,24 @@ export class JuejinDraftWriter {
         signal: controller.signal,
       });
 
-      // Let RateLimitedTransport handle Retry-After / exponential backoff / AIMD on 429 & 5xx
-      if (res.status === 429 || res.status >= 500) {
-        this.log(`[juejin-writer] ${opName} HTTP ${res.status} (retryable)`);
+      // 429 is safe to retry via RateLimitedTransport; 5xx on write endpoints may have already created a draft
+      if (res.status === 429) {
+        this.log(`[juejin-writer] ${opName} HTTP 429 (retryable)`);
         return { retryResponse: res, data: null };
+      }
+
+      if (res.status >= 500) {
+        this.log(`[juejin-writer] ${opName} HTTP ${res.status} -> PENDING_RECONCILE (no blind retry)`);
+        throw new ReconcileRequiredError(
+          `掘金 ${opName} 返回服务端错误 HTTP ${res.status}，远端草稿状态未知，已转入 PENDING_RECONCILE 禁止盲目重试。`,
+          {
+            code: 'JUEJIN_5XX_RECONCILE',
+            opName,
+            status: res.status,
+            state: 'PENDING_RECONCILE',
+            noRetry: true,
+          }
+        );
       }
 
       if (res.status === 401 || res.status === 403) {

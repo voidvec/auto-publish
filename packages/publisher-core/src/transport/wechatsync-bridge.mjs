@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { AuthError, EXIT_CODES, ReconcileRequiredError, PublishCoreError } from '../utils/errors.mjs';
 import { sha256 } from '../utils/content.mjs';
@@ -27,13 +28,46 @@ export function buildPlatformDraftUrl(platform, draftId = null) {
 }
 
 const CAPTCHA_OR_RISK_PATTERN = /(captcha|验证码|滑块|30003|401|403|unauthorized|not logged in|未登录)/i;
+const BRIDGE_UNREACHABLE_PATTERN = /(econnrefused|not connected|bridge|websocket|9527|9528|no extension|等待扩展连接)/i;
 const URL_EXTRACT_PATTERN = /https?:\/\/[^\s"'<>]+/g;
+
+/**
+ * Resolve a local JS entrypoint for `@wechatsync/cli` or `npx-cli.js` so we can spawn
+ * `process.execPath` directly with `shell: false` (eliminating Windows cmd.exe injection).
+ */
+export function resolveDirectNodeCliInvocation(compiledPath, platform) {
+  const candidates = [
+    path.resolve(process.cwd(), 'node_modules', '@wechatsync', 'cli', 'dist', 'index.js'),
+    path.resolve(process.cwd(), 'node_modules', '@wechatsync', 'cli', 'bin', 'wechatsync.js'),
+  ];
+  for (const candidate of candidates) {
+    if (existsSync(candidate)) {
+      return {
+        command: process.execPath,
+        args: [candidate, 'sync', compiledPath, '-p', platform],
+      };
+    }
+  }
+  const npmDir = path.dirname(process.execPath);
+  const npxCliJs = path.join(npmDir, 'node_modules', 'npm', 'bin', 'npx-cli.js');
+  if (existsSync(npxCliJs)) {
+    return {
+      command: process.execPath,
+      args: [npxCliJs, '-y', '@wechatsync/cli', 'sync', compiledPath, '-p', platform],
+    };
+  }
+  // POSIX fallback (still strictly shell: false)
+  return {
+    command: 'npx',
+    args: ['-y', '@wechatsync/cli', 'sync', compiledPath, '-p', platform],
+  };
+}
 
 function defaultSpawnWechatsync(command, args, { env, timeoutMs, signal }) {
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, {
       env,
-      shell: process.platform === 'win32',
+      shell: false,
       windowsHide: true,
     });
     let stdout = '';
@@ -54,6 +88,16 @@ function defaultSpawnWechatsync(command, args, { env, timeoutMs, signal }) {
         child.kill('SIGTERM');
       } catch {
         // ignore
+      }
+      if (process.platform === 'win32' && child.pid) {
+        try {
+          spawn('taskkill', ['/T', '/F', '/PID', String(child.pid)], {
+            shell: false,
+            windowsHide: true,
+          });
+        } catch {
+          // ignore
+        }
       }
     };
 
@@ -106,7 +150,8 @@ function defaultSpawnWechatsync(command, args, { env, timeoutMs, signal }) {
 
 /**
  * Thin external bridge runner for `@wechatsync/cli` (zero GPL-3.0 source bundled).
- * Always writes compiled content to a temporary `.cache/compiled/` file so original Markdown is untouched.
+ * - Always writes compiled content (including `# title` H1) to `.cache/compiled/` so original Markdown is untouched.
+ * - Strictly invokes child process with `shell: false` and never passes untrusted title via `-t` CLI args.
  */
 export async function runWechatsyncDraft(options = {}) {
   const {
@@ -138,7 +183,7 @@ export async function runWechatsyncDraft(options = {}) {
       compiledPath,
       draftId: null,
       draftUrl: buildPlatformDraftUrl(platform, null),
-      commandPreview: `npx -y @wechatsync/cli sync "${compiledPath}" -p ${platform}`,
+      commandPreview: `wechatsync sync "${compiledPath}" -p ${platform}`,
     };
   }
 
@@ -155,12 +200,8 @@ export async function runWechatsyncDraft(options = {}) {
     : String(content || '');
   await fs.writeFile(compiledPath, finalMarkdown, 'utf8');
 
-  const args = ['-y', '@wechatsync/cli', 'sync', compiledPath, '-p', platform];
-  if (title) {
-    args.push('-t', title);
-  }
-
-  const result = await execImpl('npx', args, {
+  const invocation = resolveDirectNodeCliInvocation(compiledPath, platform);
+  const result = await execImpl(invocation.command, invocation.args, {
     env: { ...process.env, WECHATSYNC_TOKEN: String(token).trim() },
     timeoutMs,
     signal,
@@ -171,6 +212,13 @@ export async function runWechatsyncDraft(options = {}) {
     throw new ReconcileRequiredError(
       `检测到 ${platform} 鉴权失效、验证码或风控拦截（AUTH_OR_CAPTCHA_REQUIRED），已立即熔断，请人工在独立浏览器接管。`,
       { code: 'AUTH_OR_CAPTCHA_REQUIRED', exitCode: EXIT_CODES.RECONCILE_REQUIRED }
+    );
+  }
+
+  if (result.exitCode !== 0 && BRIDGE_UNREACHABLE_PATTERN.test(combined)) {
+    throw new ReconcileRequiredError(
+      `未检测到 ${platform} 对应的 Wechatsync 本地桥接连接，请先打开独立 Chrome（publish-pilot）并确认桥接开关已开启。`,
+      { code: 'WECHATSYNC_BRIDGE_UNREACHABLE', exitCode: EXIT_CODES.RECONCILE_REQUIRED }
     );
   }
 

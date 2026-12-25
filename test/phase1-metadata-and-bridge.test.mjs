@@ -137,7 +137,8 @@ test('CsdnDraftAdapter：缺少 Token 抛 Exit Code 2，实盘剥离顶部注释
     content: '<!-- 内部注释 -->\n正文内容',
     token: 'test-token',
     execImpl: async (_cmd, args) => {
-      const targetFile = args[3];
+      const syncIdx = args.indexOf('sync');
+      const targetFile = args[syncIdx + 1];
       compiledFileRead = await fs.readFile(targetFile, 'utf8');
       return { exitCode: 0, stdout: 'Synced to CSDN draft successfully', stderr: '' };
     },

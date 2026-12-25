@@ -1,0 +1,165 @@
+import { EXIT_CODES } from './errors.mjs';
+import { redactSecrets } from './redact.mjs';
+
+const CREATOR_URLS = Object.freeze({
+  juejin: 'https://juejin.cn/creator/content/article/drafts',
+  zhihu: 'https://www.zhihu.com/creator',
+  csdn: 'https://mp.csdn.net/',
+  wechat: 'https://mp.weixin.qq.com/',
+});
+
+const CHROME_LAUNCH_CMD =
+  "Start-Process \"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe\" -ArgumentList '--user-data-dir=D:\\work\\chrome-profiles\\publish-pilot', '--no-first-run'";
+
+/**
+ * Convert any low-level error into a user-friendly, structured ActionableDiagnosis
+ * shared by CLI, WebUI diagnostic cards, and conversational Agent MCP tools.
+ */
+export function diagnosePublishError(err, context = {}) {
+  const platform = String(context.platform || '').toLowerCase();
+  const code = String(err?.code || 'INTERNAL_ERROR');
+  const exitCode = typeof err?.exitCode === 'number' ? err.exitCode : EXIT_CODES.ERROR;
+  const rawMessage = redactSecrets(String(err?.message || err || ''));
+  const helpUrl = context.draftUrl || CREATOR_URLS[platform] || null;
+
+  if (code === 'WECHATSYNC_BRIDGE_UNREACHABLE' || code === 'MISSING_WECHATSYNC_TOKEN') {
+    return {
+      errorCode: code,
+      exitCode,
+      severity: 'action_required',
+      title: '独立浏览器或 Wechatsync 本地桥接未就绪',
+      cause:
+        code === 'MISSING_WECHATSYNC_TOKEN'
+          ? '未在 .env 中配置 WECHATSYNC_TOKEN。'
+          : '未检测到独立 Chrome（publish-pilot）中的 Wechatsync 扩展连接。',
+      steps: [
+        '启动独立 Chrome（publish-pilot）窗口，确认已登录知乎/CSDN 创作者中心',
+        '打开 Wechatsync 扩展设置，确认「本地桥接」开关已开启',
+        '确认项目根目录 .env 中的 WECHATSYNC_TOKEN 与扩展内一致（无需加引号）',
+      ],
+      quickAction: { type: 'probe_and_retry', label: '我已打开，重测并继续' },
+      copyCommand: CHROME_LAUNCH_CMD,
+      helpUrl,
+      detail: rawMessage,
+    };
+  }
+
+  if (code === 'AUTH_OR_CAPTCHA_REQUIRED') {
+    return {
+      errorCode: code,
+      exitCode: EXIT_CODES.RECONCILE_REQUIRED,
+      severity: 'action_required',
+      title: `${platform || '平台'}触发风控或验证码验证`,
+      cause: '平台返回了验证码、滑块或 403/30003 风控拦截，系统已立即暂停该平台推送以防加重风控。',
+      steps: [
+        '在独立 Chrome（publish-pilot）窗口中打开该平台创作者中心',
+        '手动完成一次登录刷新或滑块/人机验证',
+        '确认页面正常后回到此处点击下方按钮恢复推送',
+      ],
+      quickAction: { type: 'probe_and_retry', label: '已过验证，重测并继续' },
+      copyCommand: null,
+      helpUrl,
+      detail: rawMessage,
+    };
+  }
+
+  if (exitCode === EXIT_CODES.AUTH_FAILED || code === 'AUTH_FAILED') {
+    return {
+      errorCode: platform === 'juejin' ? 'JUEJIN_AUTH_FAILED' : code,
+      exitCode: EXIT_CODES.AUTH_FAILED,
+      severity: 'action_required',
+      title: `${platform || '平台'}登录态已失效（401）`,
+      cause: '本地凭据已过期或缺失，平台拒绝了本次请求。',
+      steps:
+        platform === 'juejin'
+          ? [
+              '在浏览器中重新登录稀土掘金并复制最新 Cookie',
+              '更新项目根目录 .env 中的 JUEJIN_COOKIE（无需修改任何文章原稿）',
+              '保存 .env 后点击下方按钮重测并继续',
+            ]
+          : [
+              '在独立 Chrome 窗口中重新登录该平台创作者中心',
+              '确认登录态有效后点击下方按钮重测并继续',
+            ],
+      quickAction: { type: 'probe_and_retry', label: '我已更新，重测并继续' },
+      copyCommand: null,
+      helpUrl,
+      detail: rawMessage,
+    };
+  }
+
+  if (exitCode === EXIT_CODES.RECONCILE_REQUIRED || code === 'LEDGER_PENDING_RECONCILE' || code === 'WECHATSYNC_TIMEOUT' || code === 'JUEJIN_5XX_RECONCILE') {
+    return {
+      errorCode: code,
+      exitCode: EXIT_CODES.RECONCILE_REQUIRED,
+      severity: 'reconcile_required',
+      title: '远端草稿状态未知，已暂停防重复建稿',
+      cause: '本次推送发生超时或服务端 5xx 异常，远端草稿箱可能已经生成了草稿，系统禁止盲目重试。',
+      steps: [
+        '点击下方按钮打开平台草稿箱，确认该文章草稿是否已生成',
+        '如果草稿已在箱内，点击「确认已生成（标记草稿）」',
+        '如果草稿箱里没有该文章，点击「确认未生成（解锁重推）」',
+      ],
+      quickAction: { type: 'open_reconcile', label: '打开草稿箱核对' },
+      copyCommand: null,
+      helpUrl,
+      detail: rawMessage,
+    };
+  }
+
+  if (exitCode === EXIT_CODES.POLICY_BLOCKED) {
+    const issues = Array.isArray(err?.details?.issues) ? err.details.issues : [];
+    const errorLines = issues
+      .filter((i) => i.level === 'ERROR')
+      .slice(0, 5)
+      .map((i) => {
+        const sug = Array.isArray(i.candidates) && i.candidates.length > 0
+          ? `（建议改选：${i.candidates.join(' / ')}）`
+          : '';
+        return `${i.line ? `第 ${i.line} 行：` : ''}${i.message}${sug}`;
+      });
+    return {
+      errorCode: code,
+      exitCode: EXIT_CODES.POLICY_BLOCKED,
+      severity: 'fix_metadata_or_content',
+      title: '合规或平台白名单预检未通过',
+      cause: '为防止触发平台限流或接口报错，预检已提前拦截本次推送（原始文档未被修改）。',
+      steps:
+        errorLines.length > 0
+          ? errorLines
+          : ['请根据报错提示调整标签、分类或外链（可在 WebUI 临时覆写，不改原稿）后重新预检'],
+      quickAction: { type: 'edit_overrides', label: '临时调整元信息并重检' },
+      copyCommand: null,
+      helpUrl: null,
+      detail: rawMessage,
+    };
+  }
+
+  if (exitCode === EXIT_CODES.RATE_LIMITED) {
+    return {
+      errorCode: code,
+      exitCode: EXIT_CODES.RATE_LIMITED,
+      severity: 'retry_later',
+      title: '触发平台频率限制（429）',
+      cause: '短时间内请求过于频繁，自动退避重试已耗尽（未锁定平台）。',
+      steps: ['稍等 1~2 分钟后直接再次点击「推送到草稿箱」即可'],
+      quickAction: { type: 'retry', label: '稍后重试' },
+      copyCommand: null,
+      helpUrl: null,
+      detail: rawMessage,
+    };
+  }
+
+  return {
+    errorCode: code,
+    exitCode,
+    severity: 'error',
+    title: '推送执行失败',
+    cause: rawMessage || '发生了未预期的本地或环境错误。',
+    steps: ['查看脱敏错误详情，确认文件路径与本地依赖完整后重试'],
+    quickAction: { type: 'retry', label: '重试' },
+    copyCommand: null,
+    helpUrl,
+    detail: rawMessage,
+  };
+}

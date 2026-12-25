@@ -24,7 +24,7 @@ export class PublishCoreError extends Error {
 export class AuthError extends PublishCoreError {
   constructor(message, details = null) {
     super(message, {
-      code: 'AUTH_FAILED',
+      code: details?.code || 'AUTH_FAILED',
       exitCode: EXIT_CODES.AUTH_FAILED,
       details,
     });
@@ -55,7 +55,7 @@ export class RateLimitError extends PublishCoreError {
 export class ReconcileRequiredError extends PublishCoreError {
   constructor(message, details = null) {
     super(message, {
-      code: 'RECONCILE_REQUIRED',
+      code: details?.code || 'RECONCILE_REQUIRED',
       exitCode: EXIT_CODES.RECONCILE_REQUIRED,
       details,
     });
