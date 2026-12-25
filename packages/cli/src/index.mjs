@@ -1,4 +1,10 @@
-import { EXIT_CODES, redactSecrets } from '@auto-publish/publisher-core';
+import {
+  EXIT_CODES,
+  LEDGER_STATES,
+  PublishLedger,
+  loadMarkdownArticle,
+  redactSecrets,
+} from '@auto-publish/publisher-core';
 import { runCli as runJuejinCli } from '@auto-publish/juejin';
 import { ZHIHU_CONTRACT, ZhihuDraftAdapter } from '@auto-publish/zhihu';
 import { CSDN_CONTRACT, CsdnDraftAdapter } from '@auto-publish/csdn';
@@ -11,13 +17,21 @@ const HELP = `pub - auto-publish 多平台统一发布总入口
 用法:
   pub list
   pub juejin [juejin-publish 参数...]
-  pub zhihu [--dry-run] [--driver Wechatsync|CdpDraftEnhancer|ZhihuSync]
-  pub csdn [--dry-run] [--enable-toc]
+  pub zhihu [--markdown <file.md>] [--dry-run|--no-dry-run] [--driver Wechatsync|CdpDraftEnhancer|ZhihuSync] [--ledger <path>]
+  pub csdn [--markdown <file.md>] [--dry-run|--no-dry-run] [--enable-toc] [--ledger <path>]
   pub wechat --markdown <file.md> [--account <alias>] [--dry-run]
 
 示例:
   node packages/cli/bin/pub.mjs juejin --markdown ./packages/juejin/examples/sample-article.md --taxonomy ./packages/juejin/examples/juejin-taxonomy.sample.json --dry-run
 `;
+
+function getFlagValue(args, flag) {
+  const idx = args.indexOf(flag);
+  if (idx >= 0 && idx + 1 < args.length) return args[idx + 1];
+  const prefix = `${flag}=`;
+  const hit = args.find((a) => a.startsWith(prefix));
+  return hit ? hit.slice(prefix.length) : null;
+}
 
 export async function runPubCli(argv = process.argv.slice(2)) {
   const [platform, ...rest] = argv;
@@ -35,23 +49,72 @@ export async function runPubCli(argv = process.argv.slice(2)) {
       return await runJuejinCli(rest);
     }
     if (platform === 'zhihu') {
-      const adapter = new ZhihuDraftAdapter();
+      const driver = getFlagValue(rest, '--driver') || 'Wechatsync';
+      const markdownPath = getFlagValue(rest, '--markdown');
+      const ledgerPath = getFlagValue(rest, '--ledger');
       const dryRun = !rest.includes('--no-dry-run');
-      const res = await adapter.pushDraft({ dryRun });
-      process.stdout.write(`${JSON.stringify({ ...res, contract: ZHIHU_CONTRACT }, null, 2)}\n`);
+      const article = markdownPath
+        ? await loadMarkdownArticle(markdownPath, { stripLeadingComments: true })
+        : null;
+
+      const adapter = new ZhihuDraftAdapter({ driver });
+      const res = await adapter.pushDraft({
+        dryRun,
+        markdownPath,
+        title: article?.title || '',
+        content: article?.body || '',
+      });
+      if (!dryRun && article) {
+        const ledger = new PublishLedger(ledgerPath || undefined);
+        await ledger.upsert(`zhihu:${article.fingerprint}`, {
+          platform: 'zhihu',
+          title: article.title,
+          sourcePath: article.sourcePath,
+          state: LEDGER_STATES.DRAFT,
+          draftId: res.draftId || null,
+          draftUrl: res.draftUrl || null,
+        });
+      }
+      process.stdout.write(
+        `${JSON.stringify({ ...res, metadataSource: article?.metadataSource || null, contract: ZHIHU_CONTRACT }, null, 2)}\n`
+      );
       return EXIT_CODES.OK;
     }
     if (platform === 'csdn') {
-      const adapter = new CsdnDraftAdapter();
+      const markdownPath = getFlagValue(rest, '--markdown');
+      const ledgerPath = getFlagValue(rest, '--ledger');
       const dryRun = !rest.includes('--no-dry-run');
       const enableToc = rest.includes('--enable-toc');
-      const res = await adapter.pushDraft({ dryRun, enableToc, content: '' });
-      process.stdout.write(`${JSON.stringify({ ...res, contract: CSDN_CONTRACT }, null, 2)}\n`);
+      const article = markdownPath
+        ? await loadMarkdownArticle(markdownPath, { stripLeadingComments: true })
+        : null;
+
+      const adapter = new CsdnDraftAdapter();
+      const res = await adapter.pushDraft({
+        dryRun,
+        enableToc,
+        markdownPath,
+        title: article?.title || '',
+        content: article?.body || '',
+      });
+      if (!dryRun && article) {
+        const ledger = new PublishLedger(ledgerPath || undefined);
+        await ledger.upsert(`csdn:${article.fingerprint}`, {
+          platform: 'csdn',
+          title: article.title,
+          sourcePath: article.sourcePath,
+          state: LEDGER_STATES.DRAFT,
+          draftId: res.draftId || null,
+          draftUrl: res.draftUrl || null,
+        });
+      }
+      process.stdout.write(
+        `${JSON.stringify({ ...res, metadataSource: article?.metadataSource || null, contract: CSDN_CONTRACT }, null, 2)}\n`
+      );
       return EXIT_CODES.OK;
     }
     if (platform === 'wechat') {
-      const mdIdx = rest.indexOf('--markdown');
-      const markdownPath = mdIdx >= 0 ? rest[mdIdx + 1] : null;
+      const markdownPath = getFlagValue(rest, '--markdown');
       if (!markdownPath) {
         process.stdout.write(`${JSON.stringify({ ok: true, contract: WECHAT_ADAPTER_CONTRACT, note: '传入 --markdown <path> 可生成外部 baoyu-post-to-wechat 调用描述符。' }, null, 2)}\n`);
         return EXIT_CODES.OK;

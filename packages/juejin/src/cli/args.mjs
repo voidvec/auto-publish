@@ -4,7 +4,8 @@
  *   - Flags: --markdown, --account, --mode draft|publish, --writer mock|live,
  *            --dry-run, --no-dry-run, --force, --confirm-publish, --sync-taxonomy,
  *            --taxonomy, --ledger, --config, --transport stdio, --fingerprint,
- *            --resolution, --remote-id, --note, --help, --version
+ *            --resolution, --remote-id, --note, --title, --category, --tags,
+ *            --brief, --cover, --help, --version
  *
  * @param {string[]} argv
  */
@@ -29,6 +30,11 @@ export function parseArgs(argv) {
     resolution: null,
     remoteId: null,
     note: null,
+    title: null,
+    category: null,
+    tags: null,
+    brief: null,
+    cover: null,
     help: false,
     version: false,
   };
@@ -103,6 +109,26 @@ export function parseArgs(argv) {
       parsed.note = args[++i] ?? null;
     } else if (token.startsWith('--note=')) {
       parsed.note = token.slice('--note='.length);
+    } else if (token === '--title') {
+      parsed.title = args[++i] ?? null;
+    } else if (token.startsWith('--title=')) {
+      parsed.title = token.slice('--title='.length);
+    } else if (token === '--category') {
+      parsed.category = args[++i] ?? null;
+    } else if (token.startsWith('--category=')) {
+      parsed.category = token.slice('--category='.length);
+    } else if (token === '--tags') {
+      parsed.tags = args[++i] ?? null;
+    } else if (token.startsWith('--tags=')) {
+      parsed.tags = token.slice('--tags='.length);
+    } else if (token === '--brief') {
+      parsed.brief = args[++i] ?? null;
+    } else if (token.startsWith('--brief=')) {
+      parsed.brief = token.slice('--brief='.length);
+    } else if (token === '--cover') {
+      parsed.cover = args[++i] ?? null;
+    } else if (token.startsWith('--cover=')) {
+      parsed.cover = token.slice('--cover='.length);
     }
   }
 

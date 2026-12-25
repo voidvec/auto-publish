@@ -5,6 +5,7 @@ export * from './utils/content.mjs';
 export * from './ledger/index.mjs';
 export * from './auth/index.mjs';
 export * from './transport/index.mjs';
+export * from './transport/wechatsync-bridge.mjs';
 export * from './browser/index.mjs';
 export * from './policy/index.mjs';
 export * from './mcp/index.mjs';

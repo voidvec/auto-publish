@@ -3,6 +3,7 @@ import {
   probeSession,
   HeartbeatMonitor,
   loadMarkdownArticle,
+  buildPlatformDraftUrl,
   PublishLedger,
   LEDGER_STATES,
   EXIT_CODES,
@@ -54,7 +55,19 @@ export async function runPublishPipeline(cliArgs, config, options = {}) {
     ]);
   }
 
-  const article = await loadMarkdownArticle(cliArgs.markdown);
+  const overrides = {};
+  if (cliArgs.title) overrides.title = cliArgs.title;
+  if (cliArgs.category) overrides.category = cliArgs.category;
+  if (cliArgs.tags) overrides.tags = cliArgs.tags;
+  if (cliArgs.brief) overrides.brief = cliArgs.brief;
+  if (cliArgs.cover) overrides.cover = cliArgs.cover;
+
+  const article = await loadMarkdownArticle(cliArgs.markdown, {
+    overrides,
+    stripLeadingComments: true,
+    stripLeadingH1WhenUnstructured: true,
+    clampNonFrontmatterLimits: config.policy,
+  });
   const isLiveWrite = !dryRun && writerType === 'live';
 
   const creds = await loadAccountCredentials({
@@ -105,6 +118,10 @@ export async function runPublishPipeline(cliArgs, config, options = {}) {
       resolvedImageUrls: uploadResult.urlMap,
       limits: config.policy,
     });
+    if (Array.isArray(article.metadataWarnings) && article.metadataWarnings.length > 0) {
+      policy.warnings.push(...article.metadataWarnings);
+      policy.issues.push(...article.metadataWarnings);
+    }
     if (!uploadResult.allSucceeded) {
       for (const f of uploadResult.results.filter((r) => r.status === 'failed')) {
         policy.issues.push({ level: 'ERROR', code: 'IMAGEX_UPLOAD_FAILED', field: 'images', message: `图片上传失败 (${f.src}): ${f.error}` });
@@ -160,24 +177,29 @@ export async function runPublishPipeline(cliArgs, config, options = {}) {
     } catch (err) {
       if (!dryRun && err instanceof ReconcileRequiredError) {
         await ledger.upsert(article.fingerprint, {
+          platform: 'juejin',
           title: article.title,
           sourcePath: article.sourcePath,
           account: config.account,
           state: LEDGER_STATES.PENDING_RECONCILE,
           lastError: redactSecrets(err.message),
           draftId: decision.record?.draftId || null,
+          draftUrl: buildPlatformDraftUrl('juejin', decision.record?.draftId || null),
         });
       }
       throw err;
     }
 
+    const draftUrl = buildPlatformDraftUrl('juejin', txResult.draftId);
     if (!dryRun) {
       await ledger.upsert(article.fingerprint, {
+        platform: 'juejin',
         title: article.title,
         sourcePath: article.sourcePath,
         account: config.account,
         state: txResult.action === 'published' ? LEDGER_STATES.PUBLISHED : LEDGER_STATES.DRAFT,
         draftId: txResult.draftId,
+        draftUrl,
         articleId: txResult.articleId,
       });
     }
@@ -188,7 +210,9 @@ export async function runPublishPipeline(cliArgs, config, options = {}) {
       mode,
       writer: dryRun ? 'dry-run' : writerType,
       account: creds.summary(),
+      metadataSource: article.metadataSource,
       fingerprint: article.fingerprint,
+      draftUrl,
       category: policy.taxonomy.category,
       tags: policy.taxonomy.tags,
       images: uploadResult.results,

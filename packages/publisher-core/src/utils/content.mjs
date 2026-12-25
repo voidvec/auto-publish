@@ -62,6 +62,211 @@ export function parseFrontmatter(rawMarkdown) {
   return { frontmatter, body, hasFrontmatter: true };
 }
 
+const COMMENT_META_KEY_MAP = Object.freeze({
+  '标题': 'title',
+  '推荐标题': 'title',
+  'title': 'title',
+  '投稿分类': 'category',
+  '分类': 'category',
+  'category': 'category',
+  '推荐标签': 'tags',
+  '标签': 'tags',
+  'tags': 'tags',
+  'tag': 'tags',
+  '摘要': 'briefContent',
+  '简介': 'briefContent',
+  'summary': 'briefContent',
+  'description': 'briefContent',
+  'brief_content': 'briefContent',
+  '封面': 'coverImage',
+  'cover': 'coverImage',
+  'cover_image': 'coverImage',
+  '平台': 'platform',
+  'platform': 'platform',
+  'ai声明': 'aiDisclosure',
+  'ai_disclosure': 'aiDisclosure',
+});
+
+export function splitTagsString(raw) {
+  if (Array.isArray(raw)) {
+    return raw.map((t) => String(t).trim()).filter(Boolean);
+  }
+  const text = String(raw || '').trim();
+  if (!text) return [];
+  return text
+    .split(/[、,，;；]+/)
+    .map((t) => t.trim())
+    .filter(Boolean);
+}
+
+/**
+ * Non-invasively parse leading HTML review comment blocks (<!-- ... -->)
+ * commonly used in standalone platform drafts without mutating source files.
+ */
+export function parseLeadingCommentMeta(rawMarkdown) {
+  let out = String(rawMarkdown || '').replace(/\r\n/g, '\n');
+  /** @type {Record<string, any>} */
+  const commentMeta = {};
+  const strippedCommentBlocks = [];
+
+  while (/^\s*<!--([\s\S]*?)-->\s*/.test(out)) {
+    const m = out.match(/^\s*<!--([\s\S]*?)-->\s*/);
+    const blockInner = m[1];
+    strippedCommentBlocks.push(m[0]);
+    out = out.slice(m[0].length);
+
+    for (const rawLine of blockInner.split('\n')) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      const sepMatch = line.match(/^([^:：]+)\s*[:：]\s*(.+)$/);
+      if (!sepMatch) continue;
+      const rawKey = sepMatch[1].trim().toLowerCase();
+      const mapped = COMMENT_META_KEY_MAP[rawKey];
+      if (!mapped) continue;
+      const value = sepMatch[2].trim();
+      if (mapped === 'tags') {
+        commentMeta.tags = splitTagsString(value);
+      } else {
+        commentMeta[mapped] = value;
+      }
+    }
+  }
+
+  return {
+    commentMeta,
+    body: out,
+    hasCommentMeta: Object.keys(commentMeta).length > 0,
+    strippedCommentBlocks,
+  };
+}
+
+/**
+ * Extract a leading `# H1` heading if present at the top of the Markdown body.
+ */
+export function extractLeadingH1(body) {
+  const normalized = String(body || '').replace(/\r\n/g, '\n');
+  const m = normalized.match(/^\s*#\s+([^\n]+)\n?/);
+  if (!m) {
+    return { h1Title: '', bodyWithoutH1: normalized };
+  }
+  const h1Title = m[1].trim();
+  const bodyWithoutH1 = normalized.slice(m[0].length).replace(/^\n+/, '');
+  return { h1Title, bodyWithoutH1 };
+}
+
+/**
+ * Non-invasive 3-tier MetadataResolver (read-only on original source Markdown):
+ *   1. Explicit runtime overrides (CLI / WebUI / Agent)
+ *   2. YAML Frontmatter
+ *   3. Leading <!-- ... --> review comment header + leading # H1 title
+ */
+export function resolveArticleMetadata(rawMarkdown, options = {}) {
+  const normalizedRaw = String(rawMarkdown || '').replace(/\r\n/g, '\n');
+  const { frontmatter, body: afterFm, hasFrontmatter } = parseFrontmatter(normalizedRaw);
+  const {
+    commentMeta,
+    body: afterComments,
+    hasCommentMeta,
+    strippedCommentBlocks,
+  } = parseLeadingCommentMeta(afterFm);
+
+  const shouldStripComments =
+    options.stripLeadingComments === true || (!hasFrontmatter && strippedCommentBlocks.length > 0);
+  let compiledBody = shouldStripComments ? afterComments : afterFm;
+
+  const { h1Title, bodyWithoutH1 } = extractLeadingH1(compiledBody);
+  const overrides = options.overrides || {};
+
+  const fmTitle = String(frontmatter.title || '').trim();
+  const cmTitle = String(commentMeta.title || '').trim();
+  const ovTitle = String(overrides.title || '').trim();
+  const titleFromH1 = !ovTitle && !fmTitle && !cmTitle && Boolean(h1Title);
+  const title = ovTitle || fmTitle || cmTitle || h1Title;
+
+  if (titleFromH1 && options.stripLeadingH1WhenUnstructured) {
+    compiledBody = bodyWithoutH1;
+  }
+
+  const fmCategory = String(frontmatter.category || '').trim();
+  const cmCategory = String(commentMeta.category || '').trim();
+  const ovCategory = String(overrides.category || '').trim();
+  const category = ovCategory || fmCategory || cmCategory;
+
+  const fmTags = splitTagsString(frontmatter.tags ?? frontmatter.tag ?? []);
+  const cmTags = Array.isArray(commentMeta.tags) ? commentMeta.tags : [];
+  const ovTags = splitTagsString(overrides.tags ?? []);
+  let tags = ovTags.length > 0 ? ovTags : fmTags.length > 0 ? fmTags : cmTags;
+
+  const fmBrief = String(
+    frontmatter.brief_content || frontmatter.summary || frontmatter.description || ''
+  ).trim();
+  const cmBrief = String(commentMeta.briefContent || '').trim();
+  const ovBrief = String(overrides.briefContent || overrides.brief || '').trim();
+  let briefContent = ovBrief || fmBrief || cmBrief;
+
+  const fmCover = String(frontmatter.cover_image || frontmatter.cover || '').trim();
+  const cmCover = String(commentMeta.coverImage || '').trim();
+  const ovCover = String(overrides.coverImage || overrides.cover || '').trim();
+  const coverImage = ovCover || fmCover || cmCover;
+
+  const metadataWarnings = [];
+  const clampLimits = !hasFrontmatter ? options.clampNonFrontmatterLimits || null : null;
+  if (clampLimits) {
+    if (
+      typeof clampLimits.maxTagsCount === 'number' &&
+      clampLimits.maxTagsCount > 0 &&
+      tags.length > clampLimits.maxTagsCount
+    ) {
+      const dropped = tags.slice(clampLimits.maxTagsCount);
+      tags = tags.slice(0, clampLimits.maxTagsCount);
+      metadataWarnings.push({
+        level: 'WARN',
+        code: 'AUTO_CLAMPED_TAGS',
+        field: 'tags',
+        message: `从注释头提取的标签超出上限 ${clampLimits.maxTagsCount}，已临时截取前 ${clampLimits.maxTagsCount} 个（忽略：${dropped.join('、')}，未修改原稿）`,
+      });
+    }
+    if (
+      typeof clampLimits.maxBriefLength === 'number' &&
+      clampLimits.maxBriefLength > 1 &&
+      briefContent.length > clampLimits.maxBriefLength
+    ) {
+      briefContent = `${briefContent.slice(0, clampLimits.maxBriefLength - 1)}…`;
+      metadataWarnings.push({
+        level: 'WARN',
+        code: 'AUTO_CLAMPED_BRIEF',
+        field: 'brief_content',
+        message: `从注释头提取的摘要超过 ${clampLimits.maxBriefLength} 字，已临时截断至 ${clampLimits.maxBriefLength} 字（未修改原稿）`,
+      });
+    }
+  }
+
+  let metadataSource = 'body_fallback';
+  if (Object.keys(overrides).some((k) => Boolean(overrides[k]))) {
+    metadataSource = hasFrontmatter ? 'frontmatter+override' : 'override';
+  } else if (hasFrontmatter) {
+    metadataSource = 'frontmatter';
+  } else if (hasCommentMeta) {
+    metadataSource = titleFromH1 ? 'comment_header+h1' : 'comment_header';
+  }
+
+  return {
+    hasFrontmatter,
+    hasCommentMeta,
+    metadataSource,
+    frontmatter,
+    commentMeta,
+    title,
+    category,
+    tags,
+    briefContent,
+    coverImage,
+    body: compiledBody,
+    metadataWarnings,
+    rawFingerprint: sha256(normalizedRaw),
+  };
+}
+
 export function splitMarkdownSegments(markdown) {
   const lines = String(markdown || '').replace(/\r\n/g, '\n').split('\n');
   /** @type {Array<{ type: 'prose' | 'code_block' | 'inline_code', content: string, line: number }>} */
@@ -165,33 +370,28 @@ export function computeImageFingerprint(buffer) {
   return sha256(buffer);
 }
 
-export async function loadMarkdownArticle(markdownPath) {
+export async function loadMarkdownArticle(markdownPath, options = {}) {
   const absPath = path.resolve(markdownPath);
   const raw = await fs.readFile(absPath, 'utf8');
-  const { frontmatter, body, hasFrontmatter } = parseFrontmatter(raw);
-  const tagsRaw = frontmatter.tags ?? frontmatter.tag ?? [];
-  const tags = Array.isArray(tagsRaw)
-    ? tagsRaw.map((t) => String(t).trim()).filter(Boolean)
-    : typeof tagsRaw === 'string' && tagsRaw.trim()
-      ? tagsRaw.split(',').map((t) => t.trim()).filter(Boolean)
-      : [];
-  const title = String(frontmatter.title || '').trim();
-  const category = String(frontmatter.category || '').trim();
-  const briefContent = String(frontmatter.brief_content || frontmatter.summary || frontmatter.description || '').trim();
-  const coverImage = String(frontmatter.cover_image || frontmatter.cover || '').trim();
-  const images = extractImageReferences(body);
+  const resolved = resolveArticleMetadata(raw, options);
+  const images = extractImageReferences(resolved.body);
 
   const article = {
     sourcePath: absPath,
     baseDir: path.dirname(absPath),
-    hasFrontmatter,
-    frontmatter,
-    title,
-    category,
-    tags,
-    briefContent,
-    coverImage,
-    body,
+    hasFrontmatter: resolved.hasFrontmatter,
+    hasCommentMeta: resolved.hasCommentMeta,
+    metadataSource: resolved.metadataSource,
+    frontmatter: resolved.frontmatter,
+    commentMeta: resolved.commentMeta,
+    metadataWarnings: resolved.metadataWarnings,
+    rawFingerprint: resolved.rawFingerprint,
+    title: resolved.title,
+    category: resolved.category,
+    tags: resolved.tags,
+    briefContent: resolved.briefContent,
+    coverImage: resolved.coverImage,
+    body: resolved.body,
     images,
   };
   return { ...article, fingerprint: computeArticleFingerprint(article) };
