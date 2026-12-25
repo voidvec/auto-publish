@@ -1,3 +1,6 @@
+import { existsSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { EXIT_CODES } from './errors.mjs';
 import { redactSecrets } from './redact.mjs';
 
@@ -8,8 +11,71 @@ const CREATOR_URLS = Object.freeze({
   wechat: 'https://mp.weixin.qq.com/',
 });
 
-const CHROME_LAUNCH_CMD =
-  "Start-Process \"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe\" -ArgumentList '--user-data-dir=D:\\work\\chrome-profiles\\publish-pilot', '--no-first-run'";
+/**
+ * Cross-platform auto-detection of local Google Chrome / Chromium executable path.
+ */
+export function detectChromeExecutablePath(platform = process.platform, env = process.env) {
+  const candidates = [];
+  if (env.CHROME_PATH) candidates.push(env.CHROME_PATH);
+
+  if (platform === 'win32') {
+    candidates.push(
+      'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+      'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe'
+    );
+    if (env.LOCALAPPDATA) {
+      candidates.push(path.join(env.LOCALAPPDATA, 'Google', 'Chrome', 'Application', 'chrome.exe'));
+    }
+  } else if (platform === 'darwin') {
+    candidates.push(
+      '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+      path.join(os.homedir(), 'Applications', 'Google Chrome.app', 'Contents', 'MacOS', 'Google Chrome')
+    );
+  } else {
+    candidates.push(
+      '/usr/bin/google-chrome',
+      '/usr/bin/google-chrome-stable',
+      '/usr/bin/chromium',
+      '/usr/bin/chromium-browser'
+    );
+  }
+
+  for (const candidate of candidates) {
+    if (candidate && existsSync(candidate)) {
+      return {
+        detectedPath: candidate,
+        exists: true,
+        platform,
+        candidatesChecked: candidates,
+      };
+    }
+  }
+
+  return {
+    detectedPath: candidates[0] || '',
+    exists: false,
+    platform,
+    candidatesChecked: candidates,
+  };
+}
+
+export function buildChromeLaunchCommand(options = {}) {
+  const platform = options.platform || process.platform;
+  const chromePath =
+    (options.chromeExecutablePath && String(options.chromeExecutablePath).trim()) ||
+    detectChromeExecutablePath(platform).detectedPath ||
+    (platform === 'win32'
+      ? 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe'
+      : 'google-chrome');
+  const profileDir =
+    (options.chromeProfileDir && String(options.chromeProfileDir).trim()) ||
+    path.join(os.homedir(), '.auto-publish', 'chrome-profiles', 'publish-pilot');
+
+  if (platform === 'win32') {
+    return `Start-Process "${chromePath}" -ArgumentList '--user-data-dir=${profileDir}', '--no-first-run'`;
+  }
+  return `"${chromePath}" --user-data-dir="${profileDir}" --no-first-run &`;
+}
 
 /**
  * Convert any low-level error into a user-friendly, structured ActionableDiagnosis
@@ -21,6 +87,10 @@ export function diagnosePublishError(err, context = {}) {
   const exitCode = typeof err?.exitCode === 'number' ? err.exitCode : EXIT_CODES.ERROR;
   const rawMessage = redactSecrets(String(err?.message || err || ''));
   const helpUrl = context.draftUrl || CREATOR_URLS[platform] || null;
+  const chromeLaunchCmd = buildChromeLaunchCommand({
+    chromeExecutablePath: context.chromeExecutablePath,
+    chromeProfileDir: context.chromeProfileDir,
+  });
 
   if (code === 'WECHATSYNC_BRIDGE_UNREACHABLE' || code === 'MISSING_WECHATSYNC_TOKEN') {
     return {
@@ -38,7 +108,7 @@ export function diagnosePublishError(err, context = {}) {
         '确认项目根目录 .env 中的 WECHATSYNC_TOKEN 与扩展内一致（无需加引号）',
       ],
       quickAction: { type: 'probe_and_retry', label: '我已打开，重测并继续' },
-      copyCommand: CHROME_LAUNCH_CMD,
+      copyCommand: chromeLaunchCmd,
       helpUrl,
       detail: rawMessage,
     };

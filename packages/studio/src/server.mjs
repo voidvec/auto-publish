@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { EXIT_CODES, diagnosePublishError, redactSecrets } from '@auto-publish/publisher-core';
+import { EXIT_CODES, detectChromeExecutablePath, diagnosePublishError, redactSecrets } from '@auto-publish/publisher-core';
 import { PublishService } from './publish-service.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -241,6 +241,38 @@ export function createStudioServer(options = {}) {
             limit: Number(url.searchParams.get('limit') || 50),
           });
           sendJson(res, 200, { ok: true, logs });
+          return;
+        }
+
+        if (method === 'GET' && url.pathname === '/api/settings') {
+          const settings = await service.getSettings();
+          sendJson(res, 200, { ok: true, settings });
+          return;
+        }
+
+        if (method === 'PUT' && url.pathname === '/api/settings') {
+          const body = await readJsonBody(req);
+          const settings = await service.updateSettings(body || {});
+          sendJson(res, 200, { ok: true, settings });
+          return;
+        }
+
+        if (method === 'POST' && url.pathname === '/api/settings/check-dir') {
+          const body = await readJsonBody(req);
+          const check = await service.checkSourceDirectory(body.path || '');
+          sendJson(res, 200, { ok: true, check });
+          return;
+        }
+
+        if (method === 'POST' && url.pathname === '/api/settings/detect-chrome') {
+          const detected = detectChromeExecutablePath();
+          sendJson(res, 200, { ok: true, detected });
+          return;
+        }
+
+        if (method === 'POST' && url.pathname === '/api/settings/sync-taxonomy') {
+          const synced = await service.syncJuejinTaxonomyNow();
+          sendJson(res, 200, { ok: true, synced });
           return;
         }
       }

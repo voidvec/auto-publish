@@ -1,4 +1,7 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import {
   EXIT_CODES,
@@ -7,19 +10,21 @@ import {
   SqliteStore,
   Semaphore,
   sha256,
+  expandHome,
   loadMarkdownArticle,
   loadPolicyConfig,
   runProseComplianceChecks,
   loadAccountCredentials,
   probeSession,
   buildPlatformDraftUrl,
+  detectChromeExecutablePath,
   diagnosePublishError,
   PolicyBlockedError,
   ReconcileRequiredError,
   PublishCoreError,
   redactSecrets,
 } from '@auto-publish/publisher-core';
-import { loadTaxonomy } from '../../juejin/src/taxonomy/index.mjs';
+import { loadTaxonomy, syncTaxonomy } from '../../juejin/src/taxonomy/index.mjs';
 import { validateArticlePolicy } from '../../juejin/src/policy/index.mjs';
 import { JuejinTransport, JuejinDraftWriter, MockJuejinDraftWriter } from '../../juejin/src/transport/index.mjs';
 import { ZhihuDraftAdapter, findDisallowedZhihuLinks } from '@auto-publish/zhihu';
@@ -34,7 +39,63 @@ import {
 
 const SUPPORTED_PLATFORMS = ['juejin', 'zhihu', 'csdn', 'wechat'];
 const JUEJIN_PROBE_URL = 'https://api.juejin.cn/user_api/v1/user/get';
-const BATCH_DEADLINE_MS = 180_000;
+
+const DEFAULT_TIMEOUTS = Object.freeze({
+  probeMs: 5_000,
+  juejinWriteMs: 15_000,
+  wechatsyncMs: 45_000,
+  batchDeadlineMs: 180_000,
+});
+
+const DEFAULT_PLATFORM_DEFAULTS = Object.freeze({
+  juejin: { defaultCategory: '后端', defaultTags: [] },
+  zhihu: {
+    twoHopAllowlist: ['github.com/voidvec/*', 'blog.c0ding.cc', 'voidvec.github.io'],
+    defaultAiDisclosure: 'none',
+  },
+  csdn: {
+    stripLeadingComments: true,
+    enableTocDefault: false,
+    defaultColumn: '',
+  },
+  wechat: {
+    command: 'baoyu-post-to-wechat',
+  },
+});
+
+function defaultChromeProfileDir() {
+  if (process.platform === 'win32') {
+    return 'D:\\work\\chrome-profiles\\publish-pilot';
+  }
+  return path.join(os.homedir(), '.auto-publish', 'chrome-profiles', 'publish-pilot');
+}
+
+function maskPreview(val) {
+  const s = String(val || '').trim();
+  if (!s) return null;
+  if (s.length <= 6) return '***';
+  return `${s.slice(0, 2)}***${s.slice(-2)}`;
+}
+
+async function countMarkdownFilesQuick(dirPath, maxDepth = 4, depth = 0) {
+  if (depth > maxDepth) return 0;
+  let entries;
+  try {
+    entries = await fs.readdir(dirPath, { withFileTypes: true });
+  } catch {
+    return 0;
+  }
+  let count = 0;
+  for (const e of entries) {
+    if (e.isDirectory()) {
+      if (e.name.startsWith('.') || e.name === 'node_modules') continue;
+      count += await countMarkdownFilesQuick(path.join(dirPath, e.name), maxDepth, depth + 1);
+    } else if (e.isFile() && e.name.toLowerCase().endsWith('.md')) {
+      count += 1;
+    }
+  }
+  return count;
+}
 
 export class PublishService {
   constructor(options = {}) {
@@ -56,8 +117,141 @@ export class PublishService {
     this.store.close();
   }
 
+  async getSettings() {
+    const saved = this.store.getAllSettings();
+    let sources = saved.sources;
+    let configPath = 'sqlite:studio_settings';
+    if (!Array.isArray(sources)) {
+      const fromFile = await loadSourcesConfig(this.sourcesConfigPath);
+      configPath = fromFile.configPath;
+      sources = fromFile.sources.map((s) => ({ ...s, enabled: true }));
+    }
+
+    const savedPaths = saved.paths || {};
+    const chromeAuto = detectChromeExecutablePath();
+    const paths = {
+      chromeExecutablePath: String(savedPaths.chromeExecutablePath || '').trim(),
+      chromeAutoDetected: chromeAuto,
+      chromeProfileDir: String(savedPaths.chromeProfileDir || defaultChromeProfileDir()).trim(),
+      taxonomyPath: String(savedPaths.taxonomyPath || this.taxonomyPath).trim(),
+      compiledDir: String(savedPaths.compiledDir || this.compiledDir).trim(),
+      dbPath: this.store.dbPath,
+    };
+
+    const savedDefaults = saved.defaults || {};
+    const defaults = {
+      juejin: { ...DEFAULT_PLATFORM_DEFAULTS.juejin, ...(savedDefaults.juejin || {}) },
+      zhihu: { ...DEFAULT_PLATFORM_DEFAULTS.zhihu, ...(savedDefaults.zhihu || {}) },
+      csdn: { ...DEFAULT_PLATFORM_DEFAULTS.csdn, ...(savedDefaults.csdn || {}) },
+      wechat: { ...DEFAULT_PLATFORM_DEFAULTS.wechat, ...(savedDefaults.wechat || {}) },
+    };
+
+    const timeouts = { ...DEFAULT_TIMEOUTS, ...(saved.timeouts || {}) };
+
+    const juejinCreds = await loadAccountCredentials({
+      envPrefix: 'JUEJIN',
+      account: 'default',
+      allowMissing: true,
+    });
+    const wechatToken = (process.env.WECHATSYNC_TOKEN || '').trim();
+
+    return {
+      configPath,
+      sources,
+      paths,
+      defaults,
+      timeouts,
+      credentialsStatus: {
+        juejin: {
+          configured: Boolean(juejinCreds.cookie || juejinCreds.token),
+          preview: juejinCreds.summary().cookiePreview || juejinCreds.summary().tokenPreview,
+        },
+        wechatsync: {
+          configured: Boolean(wechatToken),
+          preview: maskPreview(wechatToken),
+        },
+      },
+    };
+  }
+
+  async updateSettings(patch = {}) {
+    if (Array.isArray(patch.sources)) {
+      const cleaned = patch.sources
+        .filter((s) => s && String(s.root || '').trim())
+        .map((s, idx) => ({
+          id: String(s.id || `source-${idx + 1}`).trim(),
+          name: String(s.name || s.id || `目录 ${idx + 1}`).trim(),
+          root: expandHome(String(s.root).trim()),
+          enabled: s.enabled !== false,
+        }));
+      this.store.setSetting('sources', cleaned);
+    }
+    if (patch.paths && typeof patch.paths === 'object') {
+      const prev = this.store.getSetting('paths', {}) || {};
+      this.store.setSetting('paths', {
+        ...prev,
+        chromeExecutablePath: String(patch.paths.chromeExecutablePath ?? prev.chromeExecutablePath ?? '').trim(),
+        chromeProfileDir: String(patch.paths.chromeProfileDir ?? prev.chromeProfileDir ?? defaultChromeProfileDir()).trim(),
+        taxonomyPath: String(patch.paths.taxonomyPath ?? prev.taxonomyPath ?? this.taxonomyPath).trim(),
+        compiledDir: String(patch.paths.compiledDir ?? prev.compiledDir ?? this.compiledDir).trim(),
+      });
+    }
+    if (patch.defaults && typeof patch.defaults === 'object') {
+      const prev = this.store.getSetting('defaults', {}) || {};
+      const next = {
+        juejin: { ...DEFAULT_PLATFORM_DEFAULTS.juejin, ...(prev.juejin || {}), ...(patch.defaults.juejin || {}) },
+        zhihu: { ...DEFAULT_PLATFORM_DEFAULTS.zhihu, ...(prev.zhihu || {}), ...(patch.defaults.zhihu || {}) },
+        csdn: { ...DEFAULT_PLATFORM_DEFAULTS.csdn, ...(prev.csdn || {}), ...(patch.defaults.csdn || {}) },
+        wechat: { ...DEFAULT_PLATFORM_DEFAULTS.wechat, ...(prev.wechat || {}), ...(patch.defaults.wechat || {}) },
+      };
+      this.store.setSetting('defaults', next);
+    }
+    if (patch.timeouts && typeof patch.timeouts === 'object') {
+      const prev = this.store.getSetting('timeouts', {}) || {};
+      const clampMs = (v, fallback, min = 1000, max = 600_000) => {
+        const n = Number(v);
+        if (!Number.isFinite(n)) return fallback;
+        return Math.max(min, Math.min(max, Math.round(n)));
+      };
+      this.store.setSetting('timeouts', {
+        probeMs: clampMs(patch.timeouts.probeMs ?? prev.probeMs, DEFAULT_TIMEOUTS.probeMs),
+        juejinWriteMs: clampMs(patch.timeouts.juejinWriteMs ?? prev.juejinWriteMs, DEFAULT_TIMEOUTS.juejinWriteMs),
+        wechatsyncMs: clampMs(patch.timeouts.wechatsyncMs ?? prev.wechatsyncMs, DEFAULT_TIMEOUTS.wechatsyncMs),
+        batchDeadlineMs: clampMs(patch.timeouts.batchDeadlineMs ?? prev.batchDeadlineMs, DEFAULT_TIMEOUTS.batchDeadlineMs),
+      });
+    }
+    this.store.appendAuditLog({
+      stage: 'SETTINGS_UPDATE',
+      exitCode: EXIT_CODES.OK,
+      message: '已更新 Studio 设置（即时生效）',
+    });
+    return this.getSettings();
+  }
+
+  async checkSourceDirectory(dirPath) {
+    const resolved = expandHome(String(dirPath || '').trim());
+    if (!resolved || !existsSync(resolved)) {
+      return { exists: false, resolvedPath: resolved, markdownCount: 0 };
+    }
+    const stat = await fs.stat(resolved);
+    if (!stat.isDirectory()) {
+      return { exists: false, resolvedPath: resolved, markdownCount: 0, error: '路径不是文件夹' };
+    }
+    const markdownCount = await countMarkdownFilesQuick(resolved);
+    return { exists: true, resolvedPath: resolved, markdownCount };
+  }
+
+  async syncJuejinTaxonomyNow() {
+    const settings = await this.getSettings();
+    return syncTaxonomy({ taxonomyPath: settings.paths.taxonomyPath });
+  }
+
   async getSources() {
-    return loadSourcesConfig(this.sourcesConfigPath);
+    const settings = await this.getSettings();
+    return {
+      configPath: settings.configPath,
+      sources: settings.sources.filter((s) => s.enabled !== false),
+    };
   }
 
   async listArticles({ sourceId = null, query = '' } = {}) {
@@ -136,6 +330,7 @@ export class PublishService {
   }
 
   async probePlatformHealth(platform, { liveNetwork = false } = {}) {
+    const settings = await this.getSettings();
     const lock = this.store.getPlatformLock(platform);
     const checkedAt = new Date().toISOString();
 
@@ -159,6 +354,7 @@ export class PublishService {
           await probeSession(creds, {
             probeUrl: JUEJIN_PROBE_URL,
             skipNetwork: false,
+            timeoutMs: settings.timeouts.probeMs,
             fetchImpl: this.fetchImpl,
           });
         } catch (err) {
@@ -167,7 +363,11 @@ export class PublishService {
             healthy: false,
             lock,
             detail: redactSecrets(err.message),
-            diagnosis: diagnosePublishError(err, { platform }),
+            diagnosis: diagnosePublishError(err, {
+              platform,
+              chromeExecutablePath: settings.paths.chromeExecutablePath,
+              chromeProfileDir: settings.paths.chromeProfileDir,
+            }),
             checkedAt,
           };
         }
@@ -199,7 +399,7 @@ export class PublishService {
         detail:
           lock.status === PLATFORM_LOCK_STATUS.LOCKED
             ? lock.reason_message
-            : 'Wechatsync Token 已就绪（需保持 publish-pilot 独立 Chrome 运行）',
+            : 'Wechatsync Token 已就绪（需保持独立 Chrome 运行）',
         checkedAt,
       };
     }
@@ -208,7 +408,7 @@ export class PublishService {
       platform,
       healthy: true,
       lock,
-      detail: '外部工具模式（baoyu-post-to-wechat，仅生成调用描述）',
+      detail: `外部工具模式（${settings.defaults.wechat.command}，仅生成调用描述）`,
       checkedAt,
     };
   }
@@ -245,22 +445,38 @@ export class PublishService {
   }
 
   async compileForPlatform(platform, sourcePath, sourceKey, runtimeOverrides = {}) {
+    const settings = await this.getSettings();
     const savedOverrides = this.store.getOverrides(platform, sourceKey);
     const mergedOverrides = { ...savedOverrides, ...(runtimeOverrides || {}) };
     const policyCfg = await loadPolicyConfig(this.policiesDir, platform);
 
     const article = await loadMarkdownArticle(sourcePath, {
       overrides: mergedOverrides,
-      stripLeadingComments: true,
+      stripLeadingComments:
+        platform === 'csdn' ? settings.defaults.csdn.stripLeadingComments !== false : true,
       stripLeadingH1WhenUnstructured: platform === 'juejin',
       clampNonFrontmatterLimits: platform === 'juejin' ? policyCfg.limits : null,
     });
 
+    const finalCategory =
+      article.category || (platform === 'juejin' ? settings.defaults.juejin.defaultCategory : '');
+    const finalTags =
+      article.tags.length > 0
+        ? article.tags
+        : platform === 'juejin' && Array.isArray(settings.defaults.juejin.defaultTags)
+          ? settings.defaults.juejin.defaultTags
+          : [];
+
+    const enableToc =
+      mergedOverrides.enableToc !== undefined
+        ? Boolean(mergedOverrides.enableToc)
+        : Boolean(settings.defaults.csdn.enableTocDefault);
+
     const body =
       platform === 'csdn'
         ? prepareCsdnMarkdown(article.body, {
-            stripLeadingComments: true,
-            enableToc: Boolean(mergedOverrides.enableToc),
+            stripLeadingComments: settings.defaults.csdn.stripLeadingComments !== false,
+            enableToc,
           })
         : article.body;
 
@@ -269,8 +485,8 @@ export class PublishService {
       sourceKey,
       sourcePath,
       title: article.title,
-      category: article.category,
-      tags: article.tags,
+      category: finalCategory,
+      tags: finalTags,
       briefContent: article.briefContent,
       coverImage: article.coverImage,
       body,
@@ -278,8 +494,8 @@ export class PublishService {
       rawFingerprint: article.rawFingerprint,
       metadataSource: article.metadataSource,
       metadataWarnings: article.metadataWarnings || [],
-      enableToc: Boolean(mergedOverrides.enableToc),
-      aiDisclosure: mergedOverrides.aiDisclosure || 'none',
+      enableToc,
+      aiDisclosure: mergedOverrides.aiDisclosure || settings.defaults.zhihu.defaultAiDisclosure || 'none',
     };
 
     const previewHash = sha256(
@@ -294,10 +510,11 @@ export class PublishService {
       })
     );
 
-    return { compiled, policyCfg, previewHash };
+    return { compiled, policyCfg, previewHash, settings };
   }
 
   async previewDraft({ sourceKey, platforms = [], overridesByPlatform = {} }) {
+    const settings = await this.getSettings();
     const { sources } = await this.getSources();
     const resolved = await resolveArticleBySourceKey(sources, sourceKey);
     if (!resolved) {
@@ -331,7 +548,7 @@ export class PublishService {
       let taxonomy = null;
 
       if (platform === 'juejin') {
-        const taxonomyInfo = await loadTaxonomy(this.taxonomyPath);
+        const taxonomyInfo = await loadTaxonomy(settings.paths.taxonomyPath);
         const policy = validateArticlePolicy(compiled, {
           taxonomySnapshot: taxonomyInfo.snapshot,
           taxonomyGraceExpired: taxonomyInfo.graceExpired,
@@ -342,7 +559,12 @@ export class PublishService {
         issues.push(...policy.issues);
         taxonomy = policy.taxonomy;
       } else if (platform === 'zhihu') {
-        const badLinks = findDisallowedZhihuLinks(compiled.body, policyCfg.two_hop_link_allowlist);
+        const allowlist =
+          Array.isArray(settings.defaults.zhihu.twoHopAllowlist) &&
+          settings.defaults.zhihu.twoHopAllowlist.length > 0
+            ? settings.defaults.zhihu.twoHopAllowlist
+            : policyCfg.two_hop_link_allowlist;
+        const badLinks = findDisallowedZhihuLinks(compiled.body, allowlist);
         for (const b of badLinks) {
           issues.push({
             level: 'ERROR',
@@ -360,21 +582,28 @@ export class PublishService {
       const errors = issues.filter((i) => i.level === 'ERROR');
       const warnings = issues.filter((i) => i.level === 'WARN');
 
+      const diagCtx = {
+        platform,
+        draftUrl: evalRes.record?.draft_url,
+        chromeExecutablePath: settings.paths.chromeExecutablePath,
+        chromeProfileDir: settings.paths.chromeProfileDir,
+      };
+
       let diagnosis = null;
       if (lock.status === PLATFORM_LOCK_STATUS.LOCKED) {
         diagnosis = diagnosePublishError(
           new ReconcileRequiredError(lock.reason_message || '平台已锁定', { code: lock.reason_code }),
-          { platform, draftUrl: evalRes.record?.draft_url }
+          diagCtx
         );
       } else if (evalRes.action === 'blocked_reconcile') {
         diagnosis = diagnosePublishError(
           new ReconcileRequiredError(evalRes.reason, { code: 'LEDGER_PENDING_RECONCILE' }),
-          { platform, draftUrl: evalRes.record?.draft_url }
+          diagCtx
         );
       } else if (errors.length > 0) {
         diagnosis = diagnosePublishError(
           new PolicyBlockedError(`预检未通过，共 ${errors.length} 个错误`, issues),
-          { platform }
+          diagCtx
         );
       }
 
@@ -425,6 +654,7 @@ export class PublishService {
     dryRun = false,
     force = false,
   }) {
+    const settings = await this.getSettings();
     const preview = await this.previewDraft({ sourceKey, platforms, overridesByPlatform });
 
     for (const p of Object.keys(preview.platforms)) {
@@ -451,7 +681,10 @@ export class PublishService {
     }
 
     const batchController = new AbortController();
-    const batchTimer = setTimeout(() => batchController.abort(), BATCH_DEADLINE_MS);
+    const batchTimer = setTimeout(
+      () => batchController.abort(),
+      settings.timeouts.batchDeadlineMs
+    );
 
     const runner = Promise.all(
       jobs.map((job) =>
@@ -463,6 +696,7 @@ export class PublishService {
           dryRun,
           force,
           signal: batchController.signal,
+          settings,
         })
       )
     ).finally(() => {
@@ -474,7 +708,7 @@ export class PublishService {
     return { batchId, jobs, waitForCompletion: () => runner };
   }
 
-  async executePlatformJob({ job, previewItem, sourcePath, overrides, dryRun, force, signal }) {
+  async executePlatformJob({ job, previewItem, sourcePath, overrides, dryRun, force, signal, settings }) {
     const sem = this.platformSemaphores.get(job.platform);
     const startTs = Date.now();
     await sem.acquire();
@@ -536,7 +770,11 @@ export class PublishService {
           ? new MockJuejinDraftWriter()
           : this.juejinWriterFactory
             ? this.juejinWriterFactory(creds)
-            : new JuejinDraftWriter({ creds, fetchImpl: this.fetchImpl });
+            : new JuejinDraftWriter({
+                creds,
+                fetchImpl: this.fetchImpl,
+                timeoutMs: settings.timeouts.juejinWriteMs,
+              });
         const transport = new JuejinTransport({ dryRun });
         const tx = await transport.createOrPublish({
           title: compiled.title,
@@ -554,14 +792,17 @@ export class PublishService {
         draftId = tx.draftId;
         draftUrl = buildPlatformDraftUrl('juejin', draftId);
       } else if (job.platform === 'zhihu') {
-        const adapter = new ZhihuDraftAdapter();
+        const adapter = new ZhihuDraftAdapter({
+          allowlist: settings.defaults.zhihu.twoHopAllowlist,
+        });
         const res = await adapter.pushDraft({
           dryRun,
           markdownPath: sourcePath,
-          compiledDir: this.compiledDir,
+          compiledDir: settings.paths.compiledDir,
           title: compiled.title,
           content: compiled.body,
           token: process.env.WECHATSYNC_TOKEN || '',
+          timeoutMs: settings.timeouts.wechatsyncMs,
           signal,
           execImpl: this.wechatsyncExecImpl,
         });
@@ -573,10 +814,11 @@ export class PublishService {
           dryRun,
           enableToc: compiled.enableToc,
           markdownPath: sourcePath,
-          compiledDir: this.compiledDir,
+          compiledDir: settings.paths.compiledDir,
           title: compiled.title,
           content: compiled.body,
           token: process.env.WECHATSYNC_TOKEN || '',
+          timeoutMs: settings.timeouts.wechatsyncMs,
           signal,
           execImpl: this.wechatsyncExecImpl,
         });
@@ -621,6 +863,8 @@ export class PublishService {
       const diag = diagnosePublishError(err, {
         platform: job.platform,
         draftUrl: previewItem.existingRecord?.draft_url || buildPlatformDraftUrl(job.platform, null),
+        chromeExecutablePath: settings.paths.chromeExecutablePath,
+        chromeProfileDir: settings.paths.chromeProfileDir,
       });
 
       if (

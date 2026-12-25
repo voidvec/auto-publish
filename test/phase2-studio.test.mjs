@@ -215,6 +215,53 @@ test('Phase 2 Studio：安全校验（Token / Host / Origin）+ 选稿预检推�
     });
     assert.equal(unlockRes.status, 200);
     assert.equal(unlockRes.json.ok, true);
+
+    // 10. Settings API: getSettings, detect-chrome, check-dir, and immediate update
+    const getSetRes = await rawRequest({ port: info.port, reqPath: '/api/settings', headers: authHeaders });
+    assert.equal(getSetRes.status, 200);
+    assert.equal(getSetRes.json.settings.credentialsStatus.juejin.configured, true);
+    assert.equal(
+      JSON.stringify(getSetRes.json.settings).includes('studio_test_cookie_123456'),
+      false,
+      '设置接口严禁回显明文 Cookie'
+    );
+
+    const detectRes = await rawRequest({
+      port: info.port,
+      method: 'POST',
+      reqPath: '/api/settings/detect-chrome',
+      headers: authHeaders,
+    });
+    assert.equal(detectRes.status, 200);
+    assert.equal(typeof detectRes.json.detected.exists, 'boolean');
+
+    const checkDirRes = await rawRequest({
+      port: info.port,
+      method: 'POST',
+      reqPath: '/api/settings/check-dir',
+      headers: authHeaders,
+      body: { path: articlesDir },
+    });
+    assert.equal(checkDirRes.status, 200);
+    assert.equal(checkDirRes.json.check.exists, true);
+    assert.equal(checkDirRes.json.check.markdownCount, 1);
+
+    const customProfile = path.join(tmpDir, 'custom-chrome-profile');
+    const putSetRes = await rawRequest({
+      port: info.port,
+      method: 'PUT',
+      reqPath: '/api/settings',
+      headers: authHeaders,
+      body: {
+        paths: { chromeProfileDir: customProfile },
+        defaults: { csdn: { enableTocDefault: true } },
+        timeouts: { wechatsyncMs: 50000 },
+      },
+    });
+    assert.equal(putSetRes.status, 200);
+    assert.equal(putSetRes.json.settings.paths.chromeProfileDir, customProfile);
+    assert.equal(putSetRes.json.settings.defaults.csdn.enableTocDefault, true);
+    assert.equal(putSetRes.json.settings.timeouts.wechatsyncMs, 50000);
   } finally {
     if (prevJuejinCookie === undefined) delete process.env.JUEJIN_COOKIE;
     else process.env.JUEJIN_COOKIE = prevJuejinCookie;

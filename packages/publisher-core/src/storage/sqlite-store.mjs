@@ -105,6 +105,12 @@ CREATE TABLE IF NOT EXISTS audit_logs (
 );
 
 CREATE INDEX IF NOT EXISTS idx_audit_logs_job ON audit_logs(job_id);
+
+CREATE TABLE IF NOT EXISTS studio_settings (
+  key TEXT PRIMARY KEY,
+  value_json TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
 `;
 
 /**
@@ -483,5 +489,42 @@ export class SqliteStore {
     return this.db
       .prepare(`SELECT * FROM audit_logs ${where} ORDER BY id DESC LIMIT ?`)
       .all(...params);
+  }
+
+  getSetting(key, fallback = null) {
+    const row = this.db.prepare('SELECT value_json FROM studio_settings WHERE key = ?').get(key);
+    if (!row) return fallback;
+    try {
+      return JSON.parse(row.value_json);
+    } catch {
+      return fallback;
+    }
+  }
+
+  getAllSettings() {
+    const rows = this.db.prepare('SELECT key, value_json FROM studio_settings').all();
+    const out = {};
+    for (const r of rows) {
+      try {
+        out[r.key] = JSON.parse(r.value_json);
+      } catch {
+        // ignore malformed
+      }
+    }
+    return out;
+  }
+
+  setSetting(key, value) {
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO studio_settings (key, value_json, updated_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET
+           value_json = excluded.value_json,
+           updated_at = excluded.updated_at`
+      )
+      .run(key, JSON.stringify(value), now);
+    return value;
   }
 }

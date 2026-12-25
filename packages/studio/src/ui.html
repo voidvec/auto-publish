@@ -35,6 +35,7 @@
       background: var(--panel); border: 1px solid var(--border);
       border-radius: var(--radius); padding: 16px;
     }
+    .stack { display: flex; flex-direction: column; gap: 16px; }
     .search-box {
       width: 100%; padding: 8px 10px; border: 1px solid var(--border);
       border-radius: 8px; margin-bottom: 10px; font-size: 13px;
@@ -68,17 +69,24 @@
     .dot.err { background: var(--err); }
     .override-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 8px; }
     .field label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
-    .field input, .field textarea {
-      width: 100%; padding: 7px 9px; border: 1px solid var(--border); border-radius: 6px; font-size: 13px; font-family: inherit;
+    .field input, .field textarea, .field select {
+      width: 100%; padding: 7px 9px; border: 1px solid var(--border); border-radius: 6px; font-size: 13px; font-family: inherit; background: #fff;
+    }
+    .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    .source-row {
+      display: grid; grid-template-columns: 130px 160px 1fr auto; gap: 8px; align-items: center;
+      padding: 8px; border: 1px solid var(--border); border-radius: 8px; margin-bottom: 8px;
     }
     .actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 14px; }
     .btn {
       border: 1px solid var(--border); background: var(--panel); color: var(--text);
       padding: 8px 16px; border-radius: 8px; cursor: pointer; font-weight: 600; font-size: 13px;
+      text-decoration: none; display: inline-flex; align-items: center; gap: 4px;
     }
     .btn.primary { background: var(--primary); color: #fff; border-color: var(--primary); }
     .btn.primary:hover { background: var(--primary-hover); }
     .btn.sm { padding: 4px 10px; font-size: 12px; }
+    .btn.danger { color: var(--err); border-color: #fecaca; }
     .btn:disabled { opacity: .55; cursor: not-allowed; }
     .job-list { display: flex; flex-direction: column; gap: 10px; margin-top: 14px; }
     .diag-card {
@@ -108,6 +116,7 @@
     <div class="tabs">
       <button class="tab-btn active" id="tab-publish" onclick="switchTab('publish')">发布草稿</button>
       <button class="tab-btn" id="tab-records" onclick="switchTab('records')">发版记录</button>
+      <button class="tab-btn" id="tab-settings" onclick="switchTab('settings')">设置</button>
     </div>
   </header>
 
@@ -130,7 +139,7 @@
     <section id="view-records" class="card hidden">
       <div class="section-title">
         <span>发版记录（与 Agent MCP 实时共享）</span>
-        <div style="display:flex;gap:8px;">
+        <div class="row">
           <select id="record-platform-filter" class="btn sm" onchange="loadRecords()">
             <option value="">全部平台</option>
             <option value="juejin">掘金</option>
@@ -155,6 +164,87 @@
         <tbody id="records-tbody"><tr><td colspan="6" class="muted">加载中...</td></tr></tbody>
       </table>
     </section>
+
+    <section id="view-settings" class="stack hidden">
+      <div class="card">
+        <div class="section-title">
+          <span>1. 上游文章源目录（只读扫描，可随时增删改）</span>
+          <button class="btn sm" onclick="addSourceRow()">+ 添加目录</button>
+        </div>
+        <div id="settings-sources-list"></div>
+      </div>
+
+      <div class="card">
+        <div class="section-title"><span>2. 浏览器与缓存路径</span></div>
+        <div class="override-grid">
+          <div class="field">
+            <label>独立 Chrome 路径（留空则自动检测本机 Chrome）</label>
+            <div class="row">
+              <input id="set-chrome-path" style="flex:1;" placeholder="留空自动检测" />
+              <button class="btn sm" onclick="detectChromeNow()">重新自动检测</button>
+            </div>
+            <div id="set-chrome-auto-hint" class="muted" style="margin-top:4px;"></div>
+          </div>
+          <div class="field">
+            <label>独立 Chrome Profile 隔离目录（--user-data-dir）</label>
+            <input id="set-chrome-profile" />
+          </div>
+          <div class="field">
+            <label>掘金分类/标签白名单缓存路径</label>
+            <div class="row">
+              <input id="set-taxonomy-path" style="flex:1;" />
+              <button class="btn sm" onclick="syncTaxonomyNow()">立即刷新白名单</button>
+            </div>
+          </div>
+          <div class="field">
+            <label>临时编译目录（绝不修改原稿）</label>
+            <input id="set-compiled-dir" />
+          </div>
+        </div>
+        <div class="muted" style="margin-top:8px;">SQLite 统一数据库路径（只读，请勿放入云同步盘）：<code id="set-db-path"></code></div>
+      </div>
+
+      <div class="card">
+        <div class="section-title"><span>3. 平台默认配置</span></div>
+        <div class="override-grid">
+          <div class="field"><label>掘金默认分类</label><input id="set-jj-cat" placeholder="后端" /></div>
+          <div class="field"><label>掘金默认标签（逗号分隔，最多 3 个）</label><input id="set-jj-tags" placeholder="C++,人工智能,后端" /></div>
+          <div class="field"><label>知乎两跳外链白名单（逗号分隔）</label><input id="set-zh-allowlist" /></div>
+          <div class="field">
+            <label>知乎默认 AI 辅助创作声明</label>
+            <select id="set-zh-ai">
+              <option value="none">无声明 (none)</option>
+              <option value="assisted">AI 辅助创作 (assisted)</option>
+              <option value="generated">AI 生成 (generated)</option>
+            </select>
+          </div>
+          <div class="field"><label>CSDN 默认专栏名</label><input id="set-csdn-col" placeholder="现代 C++20 / Drogon 后端实战" /></div>
+          <div class="field"><label>公众号外部工具命令</label><input id="set-wx-cmd" /></div>
+        </div>
+        <div class="row" style="margin-top:10px;">
+          <label class="row" style="cursor:pointer;"><input type="checkbox" id="set-csdn-strip" /> CSDN 默认剥离顶部 <code>&lt;!-- --&gt;</code> 审校注释</label>
+          <label class="row" style="cursor:pointer;"><input type="checkbox" id="set-csdn-toc" /> CSDN 默认在文首插入 <code>@[toc]</code></label>
+        </div>
+      </div>
+
+      <div class="card">
+        <details>
+          <summary style="cursor:pointer;font-weight:600;">4. 高级超时预算与凭据/平台锁状态（凭据仅显示脱敏状态，不展示明文）</summary>
+          <div class="override-grid" style="margin-top:12px;">
+            <div class="field"><label>健康探针超时 (ms)</label><input id="set-to-probe" type="number" /></div>
+            <div class="field"><label>掘金写草稿超时 (ms)</label><input id="set-to-juejin" type="number" /></div>
+            <div class="field"><label>Wechatsync 推送超时 (ms)</label><input id="set-to-ws" type="number" /></div>
+            <div class="field"><label>批量任务总截止超时 (ms)</label><input id="set-to-batch" type="number" /></div>
+          </div>
+          <div id="set-creds-status" class="row" style="margin-top:12px;"></div>
+        </details>
+      </div>
+
+      <div class="row">
+        <button class="btn primary" onclick="saveSettings()">保存设置（即时生效）</button>
+        <span id="settings-save-msg" class="muted"></span>
+      </div>
+    </section>
   </div>
 
 <script>
@@ -167,6 +257,8 @@ const state = {
   selectedPlatforms: new Set(),
   lastPreview: null,
   pollTimer: null,
+  settings: null,
+  editableSources: [],
 };
 
 async function api(url, opts = {}) {
@@ -181,11 +273,12 @@ async function api(url, opts = {}) {
 }
 
 function switchTab(tab) {
-  document.getElementById('tab-publish').classList.toggle('active', tab === 'publish');
-  document.getElementById('tab-records').classList.toggle('active', tab === 'records');
-  document.getElementById('view-publish').classList.toggle('hidden', tab !== 'publish');
-  document.getElementById('view-records').classList.toggle('hidden', tab !== 'records');
+  for (const t of ['publish', 'records', 'settings']) {
+    document.getElementById(`tab-${t}`).classList.toggle('active', tab === t);
+    document.getElementById(`view-${t}`).classList.toggle('hidden', tab !== t);
+  }
   if (tab === 'records') loadRecords();
+  if (tab === 'settings') loadSettings();
 }
 
 function esc(s) {
@@ -203,7 +296,7 @@ async function loadArticles() {
   state.articles = res.articles || [];
   const el = document.getElementById('article-list');
   if (state.articles.length === 0) {
-    el.innerHTML = `<div class="muted">未扫描到 .md 文章（当前配置：${esc(res.configPath || '未配置')}）</div>`;
+    el.innerHTML = `<div class="muted">未扫描到 .md 文章，请到右上角「设置」检查或添加文章源目录。</div>`;
     return;
   }
   el.innerHTML = state.articles.map((a) => {
@@ -274,7 +367,7 @@ function renderDiagnosisCard(diag, platform) {
       <div class="muted">${esc(diag.cause)}</div>
       <ol class="diag-steps">${stepsHtml}</ol>
       ${copyHtml}
-      <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap;">${helpBtn}${actionBtn}</div>
+      <div class="row" style="margin-top:8px;">${helpBtn}${actionBtn}</div>
     </div>`;
 }
 
@@ -392,7 +485,7 @@ function pollBatch(batchId) {
         <div class="card" style="padding:12px;">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
             <strong>${esc(PLATFORM_LABELS[j.platform])}</strong>
-            <div style="display:flex;gap:8px;align-items:center;">
+            <div class="row">
               <span class="pill ${cls}">${esc(j.stage)}</span>
               ${openBtn}
             </div>
@@ -448,7 +541,7 @@ async function loadRecords() {
         <td>${esc(PLATFORM_LABELS[r.platform] || r.platform)}</td>
         <td><span class="pill ${cls}">${esc(r.state)}</span></td>
         <td class="muted">${esc(r.draft_id || '-')}</td>
-        <td style="display:flex;gap:6px;flex-wrap:wrap;">${openBtn}${reconcileBtns}</td>
+        <td class="row">${openBtn}${reconcileBtns}</td>
       </tr>`;
   }).join('');
 }
@@ -459,6 +552,144 @@ async function doReconcile(platform, sourceKey, resolution) {
     body: JSON.stringify({ platform, sourceKey, resolution }),
   });
   await loadRecords();
+}
+
+async function loadSettings() {
+  const res = await api('/api/settings');
+  const s = res.settings;
+  state.settings = s;
+  state.editableSources = (s.sources || []).map((x) => ({ ...x }));
+  renderSourcesEditor();
+
+  document.getElementById('set-chrome-path').value = s.paths.chromeExecutablePath || '';
+  const auto = s.paths.chromeAutoDetected || {};
+  document.getElementById('set-chrome-auto-hint').textContent = auto.exists
+    ? `自动检测命中（${auto.platform}）：${auto.detectedPath}`
+    : `未自动检测到 Chrome，请手动填写路径`;
+  document.getElementById('set-chrome-profile').value = s.paths.chromeProfileDir || '';
+  document.getElementById('set-taxonomy-path').value = s.paths.taxonomyPath || '';
+  document.getElementById('set-compiled-dir').value = s.paths.compiledDir || '';
+  document.getElementById('set-db-path').textContent = s.paths.dbPath || '';
+
+  document.getElementById('set-jj-cat').value = s.defaults.juejin.defaultCategory || '';
+  document.getElementById('set-jj-tags').value = (s.defaults.juejin.defaultTags || []).join(',');
+  document.getElementById('set-zh-allowlist').value = (s.defaults.zhihu.twoHopAllowlist || []).join(',');
+  document.getElementById('set-zh-ai').value = s.defaults.zhihu.defaultAiDisclosure || 'none';
+  document.getElementById('set-csdn-col').value = s.defaults.csdn.defaultColumn || '';
+  document.getElementById('set-csdn-strip').checked = s.defaults.csdn.stripLeadingComments !== false;
+  document.getElementById('set-csdn-toc').checked = Boolean(s.defaults.csdn.enableTocDefault);
+  document.getElementById('set-wx-cmd').value = s.defaults.wechat.command || '';
+
+  document.getElementById('set-to-probe').value = s.timeouts.probeMs;
+  document.getElementById('set-to-juejin').value = s.timeouts.juejinWriteMs;
+  document.getElementById('set-to-ws').value = s.timeouts.wechatsyncMs;
+  document.getElementById('set-to-batch').value = s.timeouts.batchDeadlineMs;
+
+  const cs = s.credentialsStatus || {};
+  document.getElementById('set-creds-status').innerHTML = `
+    <span class="pill ${cs.juejin?.configured ? 'ok' : 'warn'}">JUEJIN_COOKIE：${cs.juejin?.configured ? `已配置 (${esc(cs.juejin.preview)})` : '未配置（请写进 .env）'}</span>
+    <span class="pill ${cs.wechatsync?.configured ? 'ok' : 'warn'}">WECHATSYNC_TOKEN：${cs.wechatsync?.configured ? `已配置 (${esc(cs.wechatsync.preview)})` : '未配置（请写进 .env）'}</span>
+  `;
+}
+
+function renderSourcesEditor() {
+  const el = document.getElementById('settings-sources-list');
+  if (state.editableSources.length === 0) {
+    el.innerHTML = '<div class="muted">暂无目录，请点击右上角「+ 添加目录」。</div>';
+    return;
+  }
+  el.innerHTML = state.editableSources.map((src, idx) => `
+    <div class="source-row">
+      <input value="${esc(src.id)}" placeholder="目录 ID" oninput="state.editableSources[${idx}].id=this.value" />
+      <input value="${esc(src.name)}" placeholder="显示名称" oninput="state.editableSources[${idx}].name=this.value" />
+      <input value="${esc(src.root)}" placeholder="绝对路径，如 D:/GoogleDrive/..." oninput="state.editableSources[${idx}].root=this.value" />
+      <div class="row">
+        <button class="btn sm" onclick="checkDir(${idx})">检测</button>
+        <button class="btn sm danger" onclick="removeSourceRow(${idx})">删除</button>
+      </div>
+    </div>
+    <div id="src-check-${idx}" class="muted" style="margin:-4px 0 8px 4px;"></div>
+  `).join('');
+}
+
+function addSourceRow() {
+  state.editableSources.push({ id: `source-${state.editableSources.length + 1}`, name: '新文章目录', root: '', enabled: true });
+  renderSourcesEditor();
+}
+
+function removeSourceRow(idx) {
+  state.editableSources.splice(idx, 1);
+  renderSourcesEditor();
+}
+
+async function checkDir(idx) {
+  const p = state.editableSources[idx]?.root || '';
+  const res = await api('/api/settings/check-dir', { method: 'POST', body: JSON.stringify({ path: p }) });
+  const hint = document.getElementById(`src-check-${idx}`);
+  if (res.check.exists) {
+    hint.textContent = `目录有效，共发现 ${res.check.markdownCount} 篇 .md 文章`;
+    hint.style.color = '#166534';
+  } else {
+    hint.textContent = `目录不存在或不可读：${res.check.resolvedPath}`;
+    hint.style.color = '#991b1b';
+  }
+}
+
+async function detectChromeNow() {
+  const res = await api('/api/settings/detect-chrome', { method: 'POST' });
+  const d = res.detected;
+  document.getElementById('set-chrome-auto-hint').textContent = d.exists
+    ? `自动检测命中（${d.platform}）：${d.detectedPath}`
+    : '未自动检测到 Chrome，请手动填写路径';
+}
+
+async function syncTaxonomyNow() {
+  try {
+    const res = await api('/api/settings/sync-taxonomy', { method: 'POST' });
+    alert(`白名单同步成功（分类 ${res.synced.categoriesCount} / 标签 ${res.synced.tagsCount}）`);
+  } catch (e) {
+    alert(`刷新失败：${e.message}`);
+  }
+}
+
+async function saveSettings() {
+  const splitCsv = (v) => String(v || '').split(/[、,，\n]+/).map((s) => s.trim()).filter(Boolean);
+  const payload = {
+    sources: state.editableSources,
+    paths: {
+      chromeExecutablePath: document.getElementById('set-chrome-path').value.trim(),
+      chromeProfileDir: document.getElementById('set-chrome-profile').value.trim(),
+      taxonomyPath: document.getElementById('set-taxonomy-path').value.trim(),
+      compiledDir: document.getElementById('set-compiled-dir').value.trim(),
+    },
+    defaults: {
+      juejin: {
+        defaultCategory: document.getElementById('set-jj-cat').value.trim(),
+        defaultTags: splitCsv(document.getElementById('set-jj-tags').value),
+      },
+      zhihu: {
+        twoHopAllowlist: splitCsv(document.getElementById('set-zh-allowlist').value),
+        defaultAiDisclosure: document.getElementById('set-zh-ai').value,
+      },
+      csdn: {
+        defaultColumn: document.getElementById('set-csdn-col').value.trim(),
+        stripLeadingComments: document.getElementById('set-csdn-strip').checked,
+        enableTocDefault: document.getElementById('set-csdn-toc').checked,
+      },
+      wechat: {
+        command: document.getElementById('set-wx-cmd').value.trim(),
+      },
+    },
+    timeouts: {
+      probeMs: Number(document.getElementById('set-to-probe').value),
+      juejinWriteMs: Number(document.getElementById('set-to-juejin').value),
+      wechatsyncMs: Number(document.getElementById('set-to-ws').value),
+      batchDeadlineMs: Number(document.getElementById('set-to-batch').value),
+    },
+  };
+  await api('/api/settings', { method: 'PUT', body: JSON.stringify(payload) });
+  document.getElementById('settings-save-msg').textContent = `已保存（${new Date().toLocaleTimeString()}，即时生效）`;
+  await loadArticles();
 }
 
 function copyText(text) {
