@@ -9,6 +9,7 @@ import { runCli as runJuejinCli } from '@auto-publish/juejin';
 import { ZHIHU_CONTRACT, ZhihuDraftAdapter } from '@auto-publish/zhihu';
 import { CSDN_CONTRACT, CsdnDraftAdapter } from '@auto-publish/csdn';
 import { WECHAT_ADAPTER_CONTRACT, runWechatAdapter } from '@auto-publish/wechat-adapter';
+import { createStudioServer } from '../../studio/src/index.mjs';
 
 const PLATFORMS = ['juejin', 'zhihu', 'csdn', 'wechat'];
 
@@ -16,6 +17,7 @@ const HELP = `pub - auto-publish 多平台统一发布总入口
 
 用法:
   pub list
+  pub studio [--port 4318] [--sources <path>] [--db <path>]
   pub juejin [juejin-publish 参数...]
   pub zhihu [--markdown <file.md>] [--dry-run|--no-dry-run] [--driver Wechatsync|CdpDraftEnhancer|ZhihuSync] [--ledger <path>]
   pub csdn [--markdown <file.md>] [--dry-run|--no-dry-run] [--enable-toc] [--ledger <path>]
@@ -45,6 +47,26 @@ export async function runPubCli(argv = process.argv.slice(2)) {
   }
 
   try {
+    if (platform === 'studio') {
+      const portRaw = getFlagValue(rest, '--port');
+      const port = portRaw ? Number(portRaw) : 4318;
+      const sourcesConfigPath = getFlagValue(rest, '--sources');
+      const dbPath = getFlagValue(rest, '--db');
+      const studio = createStudioServer({ port, sourcesConfigPath, dbPath });
+      const info = await studio.listen();
+      process.stdout.write(`\nauto-publish Studio 已启动（仅监听 127.0.0.1，只读原稿）\n`);
+      process.stdout.write(`打开地址：${info.url}\n`);
+      process.stdout.write(`按 Ctrl+C 停止服务。\n\n`);
+      await new Promise((resolve) => {
+        const shutdown = async () => {
+          await studio.close();
+          resolve();
+        };
+        process.once('SIGINT', shutdown);
+        process.once('SIGTERM', shutdown);
+      });
+      return EXIT_CODES.OK;
+    }
     if (platform === 'juejin') {
       return await runJuejinCli(rest);
     }

@@ -1,0 +1,471 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>auto-publish Studio · 多平台草稿发布台</title>
+  <style>
+    :root {
+      --bg: #f8fafc; --panel: #ffffff; --border: #e2e8f0;
+      --text: #0f172a; --muted: #64748b; --primary: #2563eb;
+      --primary-hover: #1d4ed8; --ok: #16a34a; --warn: #d97706; --err: #dc2626;
+      --radius: 10px;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: var(--bg); color: var(--text); font-size: 14px; line-height: 1.5;
+    }
+    header {
+      background: var(--panel); border-bottom: 1px solid var(--border);
+      padding: 12px 24px; display: flex; align-items: center; justify-content: space-between;
+      position: sticky; top: 0; z-index: 10;
+    }
+    .brand { font-weight: 700; font-size: 16px; display: flex; align-items: center; gap: 10px; }
+    .badge-readonly { font-size: 12px; font-weight: 500; background: #eff6ff; color: var(--primary); padding: 2px 8px; border-radius: 999px; }
+    .tabs { display: flex; gap: 8px; }
+    .tab-btn {
+      border: 1px solid var(--border); background: var(--panel); color: var(--text);
+      padding: 6px 14px; border-radius: 8px; cursor: pointer; font-weight: 500;
+    }
+    .tab-btn.active { background: var(--primary); color: #fff; border-color: var(--primary); }
+    .container { max-width: 1320px; margin: 18px auto; padding: 0 20px; }
+    .workspace { display: grid; grid-template-columns: 340px 1fr; gap: 18px; align-items: start; }
+    .card {
+      background: var(--panel); border: 1px solid var(--border);
+      border-radius: var(--radius); padding: 16px;
+    }
+    .search-box {
+      width: 100%; padding: 8px 10px; border: 1px solid var(--border);
+      border-radius: 8px; margin-bottom: 10px; font-size: 13px;
+    }
+    .article-list { max-height: 74vh; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
+    .article-item {
+      border: 1px solid var(--border); border-radius: 8px; padding: 10px;
+      cursor: pointer; transition: border-color .15s, background .15s;
+    }
+    .article-item:hover { border-color: #93c5fd; background: #f8fafc; }
+    .article-item.selected { border-color: var(--primary); background: #eff6ff; }
+    .article-title { font-weight: 600; font-size: 13px; margin-bottom: 4px; word-break: break-word; }
+    .article-meta { font-size: 12px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+    .pill {
+      display: inline-flex; align-items: center; gap: 4px; font-size: 11px;
+      padding: 1px 7px; border-radius: 999px; background: #f1f5f9; color: #334155;
+    }
+    .pill.ok { background: #dcfce7; color: #166534; }
+    .pill.warn { background: #fef3c7; color: #92400e; }
+    .pill.err { background: #fee2e2; color: #991b1b; }
+    .section-title { font-weight: 600; font-size: 14px; margin: 0 0 10px; display: flex; justify-content: space-between; align-items: center; }
+    .platform-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; margin-bottom: 14px; }
+    .platform-card {
+      border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px;
+      display: flex; flex-direction: column; gap: 6px;
+    }
+    .platform-card label { display: flex; align-items: center; gap: 8px; font-weight: 600; cursor: pointer; }
+    .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+    .dot.ok { background: var(--ok); }
+    .dot.warn { background: var(--warn); }
+    .dot.err { background: var(--err); }
+    .override-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 8px; }
+    .field label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+    .field input, .field textarea {
+      width: 100%; padding: 7px 9px; border: 1px solid var(--border); border-radius: 6px; font-size: 13px; font-family: inherit;
+    }
+    .actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 14px; }
+    .btn {
+      border: 1px solid var(--border); background: var(--panel); color: var(--text);
+      padding: 8px 16px; border-radius: 8px; cursor: pointer; font-weight: 600; font-size: 13px;
+    }
+    .btn.primary { background: var(--primary); color: #fff; border-color: var(--primary); }
+    .btn.primary:hover { background: var(--primary-hover); }
+    .btn.sm { padding: 4px 10px; font-size: 12px; }
+    .btn:disabled { opacity: .55; cursor: not-allowed; }
+    .job-list { display: flex; flex-direction: column; gap: 10px; margin-top: 14px; }
+    .diag-card {
+      border: 1px solid #fecaca; background: #fef2f2; border-radius: 8px; padding: 12px; margin-top: 8px;
+    }
+    .diag-card.reconcile { border-color: #fde68a; background: #fffbeb; }
+    .diag-title { font-weight: 700; color: #991b1b; margin-bottom: 4px; }
+    .diag-card.reconcile .diag-title { color: #92400e; }
+    .diag-steps { margin: 6px 0 8px 18px; padding: 0; font-size: 13px; }
+    .code-copy {
+      background: #0f172a; color: #e2e8f0; padding: 6px 10px; border-radius: 6px;
+      font-family: Consolas, monospace; font-size: 12px; margin: 6px 0; overflow-x: auto;
+    }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+    th { color: var(--muted); font-weight: 600; font-size: 12px; }
+    .hidden { display: none !important; }
+    .muted { color: var(--muted); font-size: 12px; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <span>auto-publish Studio</span>
+      <span class="badge-readonly">只读原稿 · 仅推草稿箱</span>
+    </div>
+    <div class="tabs">
+      <button class="tab-btn active" id="tab-publish" onclick="switchTab('publish')">发布草稿</button>
+      <button class="tab-btn" id="tab-records" onclick="switchTab('records')">发版记录</button>
+    </div>
+  </header>
+
+  <div class="container">
+    <section id="view-publish" class="workspace">
+      <div class="card">
+        <div class="section-title">
+          <span>文章列表</span>
+          <button class="btn sm" onclick="loadArticles()">刷新</button>
+        </div>
+        <input id="search-input" class="search-box" placeholder="搜索文件名或标题..." oninput="loadArticles()" />
+        <div id="article-list" class="article-list"><div class="muted">加载中...</div></div>
+      </div>
+
+      <div class="card" id="workbench">
+        <div class="muted">请从左侧选择一篇文章开始预检或推送到草稿箱。</div>
+      </div>
+    </section>
+
+    <section id="view-records" class="card hidden">
+      <div class="section-title">
+        <span>发版记录（与 Agent MCP 实时共享）</span>
+        <div style="display:flex;gap:8px;">
+          <select id="record-platform-filter" class="btn sm" onchange="loadRecords()">
+            <option value="">全部平台</option>
+            <option value="juejin">掘金</option>
+            <option value="zhihu">知乎</option>
+            <option value="csdn">CSDN</option>
+            <option value="wechat">公众号</option>
+          </select>
+          <button class="btn sm" onclick="loadRecords()">刷新</button>
+        </div>
+      </div>
+      <table>
+        <thead>
+          <tr>
+            <th>更新时间</th>
+            <th>文章标题</th>
+            <th>平台</th>
+            <th>状态</th>
+            <th>草稿 ID</th>
+            <th>操作</th>
+          </tr>
+        </thead>
+        <tbody id="records-tbody"><tr><td colspan="6" class="muted">加载中...</td></tr></tbody>
+      </table>
+    </section>
+  </div>
+
+<script>
+const PLATFORM_LABELS = { juejin: '稀土掘金', zhihu: '知乎', csdn: 'CSDN', wechat: '微信公众号' };
+const state = {
+  articles: [],
+  platformsInfo: {},
+  selectedKey: null,
+  detail: null,
+  selectedPlatforms: new Set(),
+  lastPreview: null,
+  pollTimer: null,
+};
+
+async function api(url, opts = {}) {
+  const res = await fetch(url, {
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) },
+    ...opts,
+  });
+  const data = await res.json();
+  if (!res.ok && !data.diagnosis) throw new Error(data.message || '请求失败');
+  return data;
+}
+
+function switchTab(tab) {
+  document.getElementById('tab-publish').classList.toggle('active', tab === 'publish');
+  document.getElementById('tab-records').classList.toggle('active', tab === 'records');
+  document.getElementById('view-publish').classList.toggle('hidden', tab !== 'publish');
+  document.getElementById('view-records').classList.toggle('hidden', tab !== 'records');
+  if (tab === 'records') loadRecords();
+}
+
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+}
+
+async function loadPlatforms() {
+  const res = await api('/api/platforms');
+  state.platformsInfo = res.platforms || {};
+}
+
+async function loadArticles() {
+  const q = encodeURIComponent(document.getElementById('search-input').value || '');
+  const res = await api(`/api/articles?query=${q}`);
+  state.articles = res.articles || [];
+  const el = document.getElementById('article-list');
+  if (state.articles.length === 0) {
+    el.innerHTML = `<div class="muted">未扫描到 .md 文章（当前配置：${esc(res.configPath || '未配置')}）</div>`;
+    return;
+  }
+  el.innerHTML = state.articles.map((a) => {
+    const recBadges = Object.entries(a.records || {}).map(([p, r]) => {
+      const cls = r.state === 'DRAFT' || r.state === 'PUBLISHED' ? 'ok' : r.state === 'PENDING_RECONCILE' ? 'warn' : 'err';
+      return `<span class="pill ${cls}">${esc(PLATFORM_LABELS[p] || p)}:${esc(r.state)}</span>`;
+    }).join('');
+    return `
+      <div class="article-item ${state.selectedKey === a.sourceKey ? 'selected' : ''}" onclick="selectArticle('${esc(a.sourceKey)}')">
+        <div class="article-title">${esc(a.title)}</div>
+        <div class="article-meta">
+          <span>${esc(a.fileName)}</span>
+          ${recBadges}
+        </div>
+      </div>`;
+  }).join('');
+}
+
+async function selectArticle(sourceKey) {
+  state.selectedKey = sourceKey;
+  state.lastPreview = null;
+  if (state.pollTimer) { clearInterval(state.pollTimer); state.pollTimer = null; }
+  await Promise.all([loadPlatforms(), loadArticles()]);
+  const res = await api(`/api/articles/detail?sourceKey=${encodeURIComponent(sourceKey)}`);
+  state.detail = res.detail;
+  state.selectedPlatforms = new Set(state.detail.recommendedPlatforms || ['juejin']);
+  renderWorkbench();
+}
+
+function togglePlatform(p) {
+  if (state.selectedPlatforms.has(p)) state.selectedPlatforms.delete(p);
+  else state.selectedPlatforms.add(p);
+  state.lastPreview = null;
+}
+
+function collectOverrides() {
+  const title = document.getElementById('ov-title')?.value?.trim() || '';
+  const category = document.getElementById('ov-category')?.value?.trim() || '';
+  const tags = document.getElementById('ov-tags')?.value?.trim() || '';
+  const brief = document.getElementById('ov-brief')?.value?.trim() || '';
+  const out = {};
+  for (const p of state.selectedPlatforms) {
+    out[p] = {};
+    if (title) out[p].title = title;
+    if (category) out[p].category = category;
+    if (tags) out[p].tags = tags;
+    if (brief) out[p].brief = brief;
+  }
+  return out;
+}
+
+function renderDiagnosisCard(diag, platform) {
+  if (!diag) return '';
+  const isReconcile = diag.severity === 'reconcile_required';
+  const stepsHtml = (diag.steps || []).map((s) => `<li>${esc(s)}</li>`).join('');
+  const copyHtml = diag.copyCommand
+    ? `<div class="code-copy">${esc(diag.copyCommand)}</div><button class="btn sm" onclick="copyText('${esc(diag.copyCommand)}')">一键复制启动命令</button>`
+    : '';
+  const helpBtn = diag.helpUrl
+    ? `<a class="btn sm" href="${esc(diag.helpUrl)}" target="_blank" rel="noopener">打开平台页面</a>`
+    : '';
+  const actionBtn = diag.quickAction?.type === 'probe_and_retry'
+    ? `<button class="btn sm primary" onclick="unlockAndRetry('${esc(platform)}')">${esc(diag.quickAction.label)}</button>`
+    : '';
+  return `
+    <div class="diag-card ${isReconcile ? 'reconcile' : ''}">
+      <div class="diag-title">${esc(diag.title)}</div>
+      <div class="muted">${esc(diag.cause)}</div>
+      <ol class="diag-steps">${stepsHtml}</ol>
+      ${copyHtml}
+      <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap;">${helpBtn}${actionBtn}</div>
+    </div>`;
+}
+
+function renderWorkbench() {
+  const d = state.detail;
+  if (!d) return;
+  const juejinOv = d.overridesByPlatform?.juejin || {};
+  const initTags = Array.isArray(juejinOv.tags) ? juejinOv.tags.join(',') : (juejinOv.tags || (d.parsed.tags || []).join(','));
+  const platformsHtml = ['juejin', 'zhihu', 'csdn', 'wechat'].map((p) => {
+    const info = state.platformsInfo[p] || {};
+    const locked = info.lock?.status === 'LOCKED';
+    const dotCls = locked ? 'err' : info.healthy ? 'ok' : 'warn';
+    const checked = state.selectedPlatforms.has(p) ? 'checked' : '';
+    return `
+      <div class="platform-card">
+        <label>
+          <input type="checkbox" ${checked} onchange="togglePlatform('${p}')" />
+          <span class="dot ${dotCls}"></span>
+          <span>${esc(PLATFORM_LABELS[p])}</span>
+        </label>
+        <div class="muted">${esc(info.detail || '')}</div>
+      </div>`;
+  }).join('');
+
+  document.getElementById('workbench').innerHTML = `
+    <div class="section-title">
+      <span>${esc(d.parsed.title || d.fileName)}</span>
+      <span class="pill">解析来源：${esc(d.parsed.metadataSource)}</span>
+    </div>
+    <div class="muted" style="margin-bottom:12px;">原稿路径（只读）：${esc(d.sourcePath)} · 正文 ${d.parsed.bodyLength} 字</div>
+
+    <details open style="margin-bottom:14px;">
+      <summary style="cursor:pointer;font-weight:600;">临时元信息微调（仅本次推送生效，绝不修改原稿）</summary>
+      <div class="override-grid">
+        <div class="field"><label>标题</label><input id="ov-title" value="${esc(juejinOv.title || d.parsed.title || '')}" /></div>
+        <div class="field"><label>分类（掘金必填）</label><input id="ov-category" value="${esc(juejinOv.category || d.parsed.category || '')}" /></div>
+        <div class="field"><label>标签（逗号分隔，掘金最多3个）</label><input id="ov-tags" value="${esc(initTags)}" /></div>
+        <div class="field"><label>摘要（掘金上限100字）</label><input id="ov-brief" value="${esc(juejinOv.brief || d.parsed.briefContent || '')}" /></div>
+      </div>
+    </details>
+
+    <div class="section-title"><span>选择目标平台（草稿箱）</span></div>
+    <div class="platform-grid">${platformsHtml}</div>
+
+    <div class="actions">
+      <button class="btn" onclick="runPreview()">预检（Dry-Run）</button>
+      <button class="btn primary" onclick="runPush(false)">一键推送到草稿箱</button>
+    </div>
+
+    <div id="result-area" class="job-list"></div>
+  `;
+}
+
+async function runPreview() {
+  const platforms = [...state.selectedPlatforms];
+  if (platforms.length === 0) return alert('请至少选择一个目标平台');
+  const overridesByPlatform = collectOverrides();
+  for (const p of platforms) {
+    if (Object.keys(overridesByPlatform[p] || {}).length > 0) {
+      await api('/api/overrides', { method: 'PUT', body: JSON.stringify({ platform: p, sourceKey: state.selectedKey, overrides: overridesByPlatform[p] }) });
+    }
+  }
+  const res = await api('/api/preview', {
+    method: 'POST',
+    body: JSON.stringify({ sourceKey: state.selectedKey, platforms, overridesByPlatform }),
+  });
+  state.lastPreview = res.preview;
+  const area = document.getElementById('result-area');
+  area.innerHTML = Object.values(res.preview.platforms).map((item) => `
+    <div class="card" style="padding:12px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <strong>${esc(PLATFORM_LABELS[item.platform])} · 预检${item.ok ? '通过' : '拦截'}</strong>
+        <span class="pill ${item.ok ? 'ok' : 'err'}">${item.ok ? '可推送草稿' : '需处理'}</span>
+      </div>
+      ${item.warnings?.length ? `<div class="muted" style="margin-top:4px;">告警：${item.warnings.map((w) => esc(w.message)).join('；')}</div>` : ''}
+      ${renderDiagnosisCard(item.diagnosis, item.platform)}
+    </div>`).join('');
+}
+
+async function runPush(dryRun = false) {
+  const platforms = [...state.selectedPlatforms];
+  if (platforms.length === 0) return alert('请至少选择一个目标平台');
+  const overridesByPlatform = collectOverrides();
+  if (!state.lastPreview) {
+    const pv = await api('/api/preview', {
+      method: 'POST',
+      body: JSON.stringify({ sourceKey: state.selectedKey, platforms, overridesByPlatform }),
+    });
+    state.lastPreview = pv.preview;
+  }
+  const started = await api('/api/push', {
+    method: 'POST',
+    body: JSON.stringify({
+      sourceKey: state.selectedKey,
+      platforms,
+      previewHashes: state.lastPreview.previewHashes,
+      overridesByPlatform,
+      dryRun,
+    }),
+  });
+  pollBatch(started.batchId);
+}
+
+function pollBatch(batchId) {
+  if (state.pollTimer) clearInterval(state.pollTimer);
+  const tick = async () => {
+    const data = await api(`/api/batches/${encodeURIComponent(batchId)}`);
+    const area = document.getElementById('result-area');
+    area.innerHTML = (data.jobs || []).map((j) => {
+      const cls = j.stage === 'DONE' ? 'ok' : j.stage === 'PENDING_RECONCILE' ? 'warn' : j.stage === 'FAILED' ? 'err' : '';
+      const openBtn = j.draft_url
+        ? `<a class="btn sm primary" href="${esc(j.draft_url)}" target="_blank" rel="noopener">打开草稿箱编辑</a>`
+        : '';
+      return `
+        <div class="card" style="padding:12px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+            <strong>${esc(PLATFORM_LABELS[j.platform])}</strong>
+            <div style="display:flex;gap:8px;align-items:center;">
+              <span class="pill ${cls}">${esc(j.stage)}</span>
+              ${openBtn}
+            </div>
+          </div>
+          ${renderDiagnosisCard(j.diagnosis, j.platform)}
+        </div>`;
+    }).join('');
+    if (data.allFinished) {
+      clearInterval(state.pollTimer);
+      state.pollTimer = null;
+      loadArticles();
+      loadPlatforms();
+    }
+  };
+  tick();
+  state.pollTimer = setInterval(tick, 1000);
+}
+
+async function unlockAndRetry(platform) {
+  const res = await api(`/api/platforms/${encodeURIComponent(platform)}/unlock`, { method: 'POST' });
+  await loadPlatforms();
+  if (!res.ok) {
+    alert('重测未通过，请按提示完成登录或开启独立 Chrome 后再试。');
+    renderWorkbench();
+    return;
+  }
+  state.lastPreview = null;
+  await runPreview();
+}
+
+async function loadRecords() {
+  const platform = document.getElementById('record-platform-filter').value;
+  const res = await api(`/api/records${platform ? `?platform=${encodeURIComponent(platform)}` : ''}`);
+  const rows = res.records || [];
+  const tbody = document.getElementById('records-tbody');
+  if (rows.length === 0) {
+    tbody.innerHTML = '<tr><td colspan="6" class="muted">暂无发版记录。</td></tr>';
+    return;
+  }
+  tbody.innerHTML = rows.map((r) => {
+    const cls = r.state === 'DRAFT' || r.state === 'PUBLISHED' ? 'ok' : r.state === 'PENDING_RECONCILE' ? 'warn' : 'err';
+    const openBtn = r.draft_url
+      ? `<a class="btn sm primary" href="${esc(r.draft_url)}" target="_blank" rel="noopener">打开草稿箱编辑</a>`
+      : '';
+    const reconcileBtns = r.state === 'PENDING_RECONCILE'
+      ? `<button class="btn sm" onclick="doReconcile('${esc(r.platform)}','${esc(r.source_key)}','draft')">已生成(标草稿)</button>
+         <button class="btn sm" onclick="doReconcile('${esc(r.platform)}','${esc(r.source_key)}','reset')">未生成(解锁)</button>`
+      : '';
+    return `
+      <tr>
+        <td class="muted">${esc((r.updated_at || '').replace('T', ' ').slice(0, 19))}</td>
+        <td><strong>${esc(r.title)}</strong><div class="muted">${esc(r.source_key)}</div></td>
+        <td>${esc(PLATFORM_LABELS[r.platform] || r.platform)}</td>
+        <td><span class="pill ${cls}">${esc(r.state)}</span></td>
+        <td class="muted">${esc(r.draft_id || '-')}</td>
+        <td style="display:flex;gap:6px;flex-wrap:wrap;">${openBtn}${reconcileBtns}</td>
+      </tr>`;
+  }).join('');
+}
+
+async function doReconcile(platform, sourceKey, resolution) {
+  await api('/api/records/reconcile', {
+    method: 'POST',
+    body: JSON.stringify({ platform, sourceKey, resolution }),
+  });
+  await loadRecords();
+}
+
+function copyText(text) {
+  navigator.clipboard?.writeText(text).then(() => alert('已复制启动命令到剪贴板'));
+}
+
+loadPlatforms().then(loadArticles);
+</script>
+</body>
+</html>
