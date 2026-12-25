@@ -7,6 +7,7 @@ import {
   expandHome,
   readJsonIfExists,
 } from '@auto-publish/publisher-core';
+import { parseJsonPreserveSnowflakeIds } from '../adapter/juejin-draft-writer.mjs';
 
 export class TaxonomyError extends PublishCoreError {
   constructor(message, details = null) {
@@ -24,6 +25,9 @@ export const MAX_GRACE_SECONDS = 7 * 86_400;
 export const MAX_SHRINK_RATIO = 0.30;
 export const DEFAULT_CATEGORY_BRIEFS_URL = 'https://api.juejin.cn/tag_api/v1/query_category_briefs';
 export const DEFAULT_TAG_LIST_URL = 'https://api.juejin.cn/tag_api/v1/query_tag_list';
+export const DEFAULT_TAG_PAGE_LIMIT = 100;
+export const DEFAULT_TAG_SORT_TYPE = 1;
+export const DEFAULT_MAX_TAG_PAGES = 20;
 
 const RETRY_DELAYS_MS = [1000, 2000, 4000];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -57,6 +61,18 @@ export function suggestCandidates(target, candidates, limit = 3) {
     .map((x) => x.name);
 }
 
+async function readJsonPreserveIds(res) {
+  if (res && typeof res.text === 'function') {
+    const raw = await res.text();
+    if (!raw || !raw.trim()) return null;
+    return parseJsonPreserveSnowflakeIds(raw);
+  }
+  if (res && typeof res.json === 'function') {
+    return res.json();
+  }
+  return null;
+}
+
 async function fetchWithRetry(url, init, options = {}) {
   const fetchImpl = options.fetchImpl || globalThis.fetch;
   const timeoutMs = options.timeoutMs ?? 10_000;
@@ -79,7 +95,7 @@ async function fetchWithRetry(url, init, options = {}) {
       if (res.status !== 200) {
         throw new TaxonomyError(`同步请求返回非 200 状态码：HTTP ${res.status}`, { url, status: res.status });
       }
-      const json = await res.json();
+      const json = await readJsonPreserveIds(res);
       if (!json || json.err_no !== 0) {
         throw new TaxonomyError(`同步响应 err_no 非 0（err_no=${json?.err_no}）`, { url, err_msg: json?.err_msg });
       }
@@ -158,6 +174,71 @@ async function mapWithConcurrency(items, concurrency, fn) {
   return results;
 }
 
+function extractTagItems(tagResp, categoryId) {
+  const rawItems = Array.isArray(tagResp?.data)
+    ? tagResp.data
+    : (Array.isArray(tagResp?.data?.tags) ? tagResp.data.tags : []);
+  return rawItems
+    .map((t) => {
+      const tagObj = t?.tag && typeof t.tag === 'object' ? t.tag : t;
+      return {
+        tag_id: String(tagObj?.tag_id ?? t?.tag_id ?? '').trim(),
+        tag_name: String(tagObj?.tag_name ?? t?.tag_name ?? '').trim(),
+        category_id: String(categoryId),
+      };
+    })
+    .filter((t) => t.tag_id && t.tag_name);
+}
+
+/**
+ * Fetch tags for a single category using Juejin's POST cursor-paginated
+ * `tag_api/v1/query_tag_list` endpoint.
+ */
+async function fetchTagsForCategory(tagUrl, category, options = {}) {
+  const limit = Math.max(1, Number(options.tagPageLimit ?? DEFAULT_TAG_PAGE_LIMIT));
+  const sortType = Number(options.tagSortType ?? DEFAULT_TAG_SORT_TYPE);
+  const maxPages = Math.max(1, Number(options.maxTagPages ?? DEFAULT_MAX_TAG_PAGES));
+  const seenIds = new Set();
+  const collected = [];
+
+  let cursor = '0';
+  for (let page = 0; page < maxPages; page++) {
+    const body = {
+      cursor: String(cursor),
+      limit,
+      sort_type: sortType,
+      category_id: String(category.category_id),
+    };
+    const tagResp = await fetchWithRetry(
+      tagUrl,
+      {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(body),
+      },
+      options
+    );
+    const items = extractTagItems(tagResp, category.category_id);
+    for (const item of items) {
+      if (seenIds.has(item.tag_id)) continue;
+      seenIds.add(item.tag_id);
+      collected.push(item);
+    }
+    const hasMore = Boolean(tagResp?.has_more);
+    const nextCursor = tagResp?.cursor !== undefined && tagResp?.cursor !== null
+      ? String(tagResp.cursor)
+      : '';
+    if (!hasMore || items.length === 0 || !nextCursor || nextCursor === cursor) {
+      break;
+    }
+    cursor = nextCursor;
+  }
+  return collected;
+}
+
 export async function syncTaxonomy(options = {}) {
   const taxonomyPath = expandHome(options.taxonomyPath || '.cache/juejin-taxonomy.json');
   const lastGoodPath = getLastGoodPath(taxonomyPath);
@@ -176,15 +257,13 @@ export async function syncTaxonomy(options = {}) {
     .filter((c) => c.category_id && c.category_name);
   if (categories.length === 0) throw new TaxonomyError('分类接口返回空列表（Fail-closed 阻断）');
 
+  const emptyCategoryIds = [];
   const tagBatches = await mapWithConcurrency(categories, concurrency, async (cat) => {
-    const url = `${tagUrl}${tagUrl.includes('?') ? '&' : '?'}category_id=${encodeURIComponent(cat.category_id)}`;
-    const tagResp = await fetchWithRetry(url, { method: 'GET', headers: { Accept: 'application/json' } }, options);
-    const items = Array.isArray(tagResp.data) ? tagResp.data : (Array.isArray(tagResp.data?.tags) ? tagResp.data.tags : []);
-    return items.map((t) => ({
-      tag_id: String(t.tag_id ?? '').trim(),
-      tag_name: String(t.tag_name ?? '').trim(),
-      category_id: String(cat.category_id),
-    }));
+    const items = await fetchTagsForCategory(tagUrl, cat, options);
+    if (items.length === 0) {
+      emptyCategoryIds.push(cat.category_id);
+    }
+    return items;
   });
   const tags = tagBatches.flat().filter((t) => t.tag_id && t.tag_name);
   const sourceChecksum = sha256(JSON.stringify({ categories, tags }));
@@ -206,6 +285,7 @@ export async function syncTaxonomy(options = {}) {
     lastGoodPath,
     categoriesCount: categories.length,
     tagsCount: tags.length,
+    emptyCategoriesCount: emptyCategoryIds.length,
     sourceChecksum,
     syncedAt: snapshot.synced_at,
   };
