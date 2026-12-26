@@ -137,6 +137,7 @@ export class ImageUploadCache {
     this.cachePath = expandHome(cachePath);
     this.data = { schema_version: 1, items: {} };
     this.loaded = false;
+    this.writeQueue = Promise.resolve();
   }
   async load() {
     const existing = await readJsonIfExists(this.cachePath);
@@ -149,9 +150,12 @@ export class ImageUploadCache {
     return this.data.items[hash] || null;
   }
   async set(hash, entry) {
-    if (!this.loaded) await this.load();
-    this.data.items[hash] = { ...entry, cached_at: new Date().toISOString() };
-    await atomicWriteJson(this.cachePath, this.data);
+    this.writeQueue = this.writeQueue.then(async () => {
+      if (!this.loaded) await this.load();
+      this.data.items[hash] = { ...entry, cached_at: new Date().toISOString() };
+      await atomicWriteJson(this.cachePath, this.data);
+    });
+    await this.writeQueue;
   }
 }
 
@@ -200,6 +204,7 @@ export class LiveJuejinImageXAdapter {
     this.uuid = String(options.uuid || this.extractUuid(options.creds?.cookie) || '7000000000000000001');
     this.serviceId = String(options.serviceId || DEFAULT_SERVICE_ID);
     this.stsCache = null;
+    this.stsInFlight = null;
   }
 
   extractUuid(cookie = '') {
@@ -238,36 +243,44 @@ export class LiveJuejinImageXAdapter {
     if (this.stsCache && Date.now() < this.stsCache.expiresAtMs) {
       return this.stsCache;
     }
-    const headers = buildAuthHeaders(this.creds, {
-      Referer: `${JUEJIN_WEB_ORIGIN}/`,
-      Origin: JUEJIN_WEB_ORIGIN,
-    });
-    const url = `${JUEJIN_GEN_TOKEN_URL}?aid=${encodeURIComponent(this.aid)}&uuid=${encodeURIComponent(this.uuid)}&client=web`;
-    const { res, data } = await this.fetchJson(url, { method: 'GET', headers }, { signal });
-    if (res.status === 401 || res.status === 403) {
-      throw new AuthError(`掘金 ImageX gen_token 鉴权失败（HTTP ${res.status}）`, { code: 'JUEJIN_AUTH_FAILED' });
+    if (this.stsInFlight) {
+      return this.stsInFlight;
     }
-    if (data?.err_no && data.err_no !== 0) {
-      const msg = String(data.err_msg || '');
-      if (data.err_no === 403 || /未登录|登录|login/i.test(msg)) {
-        throw new AuthError(`掘金登录态已失效（err_no=${data.err_no}）：${msg}`, { code: 'JUEJIN_AUTH_FAILED' });
+    this.stsInFlight = (async () => {
+      const headers = buildAuthHeaders(this.creds, {
+        Referer: `${JUEJIN_WEB_ORIGIN}/`,
+        Origin: JUEJIN_WEB_ORIGIN,
+      });
+      const url = `${JUEJIN_GEN_TOKEN_URL}?aid=${encodeURIComponent(this.aid)}&uuid=${encodeURIComponent(this.uuid)}&client=web`;
+      const { res, data } = await this.fetchJson(url, { method: 'GET', headers }, { signal });
+      if (res.status === 401 || res.status === 403) {
+        throw new AuthError(`掘金 ImageX gen_token 鉴权失败（HTTP ${res.status}）`, { code: 'JUEJIN_AUTH_FAILED' });
       }
-      throw new TransportError(`掘金 gen_token 返回错误（err_no=${data.err_no}）：${redactSecrets(msg)}`);
-    }
+      if (data?.err_no && data.err_no !== 0) {
+        const msg = String(data.err_msg || '');
+        if (data.err_no === 403 || /未登录|登录|login/i.test(msg)) {
+          throw new AuthError(`掘金登录态已失效（err_no=${data.err_no}）：${msg}`, { code: 'JUEJIN_AUTH_FAILED' });
+        }
+        throw new TransportError(`掘金 gen_token 返回错误（err_no=${data.err_no}）：${redactSecrets(msg)}`);
+      }
 
-    const tokenObj = data?.data?.token || data?.data || {};
-    const accessKeyId = tokenObj.AccessKeyID || tokenObj.AccessKeyId || tokenObj.access_key_id || '';
-    const secretAccessKey = tokenObj.SecretAccessKey || tokenObj.secret_access_key || '';
-    const sessionToken = tokenObj.SessionToken || tokenObj.session_token || '';
-    const serviceId = data?.data?.service_id || tokenObj.ServiceId || this.serviceId;
-    if (!accessKeyId || !secretAccessKey || !sessionToken) {
-      throw new TransportError('掘金 gen_token 响应缺少 STS 凭证字段（AccessKeyID / SecretAccessKey / SessionToken）');
-    }
+      const tokenObj = data?.data?.token || data?.data || {};
+      const accessKeyId = tokenObj.AccessKeyID || tokenObj.AccessKeyId || tokenObj.access_key_id || '';
+      const secretAccessKey = tokenObj.SecretAccessKey || tokenObj.secret_access_key || '';
+      const sessionToken = tokenObj.SessionToken || tokenObj.session_token || '';
+      const serviceId = data?.data?.service_id || tokenObj.ServiceId || this.serviceId;
+      if (!accessKeyId || !secretAccessKey || !sessionToken) {
+        throw new TransportError('掘金 gen_token 响应缺少 STS 凭证字段（AccessKeyID / SecretAccessKey / SessionToken）');
+      }
 
-    const expiredTs = tokenObj.ExpiredTime ? Date.parse(tokenObj.ExpiredTime) : NaN;
-    const expiresAtMs = Number.isFinite(expiredTs) ? expiredTs - 30_000 : Date.now() + 4 * 60_000;
-    this.stsCache = { accessKeyId, secretAccessKey, sessionToken, serviceId, expiresAtMs };
-    return this.stsCache;
+      const expiredTs = tokenObj.ExpiredTime ? Date.parse(tokenObj.ExpiredTime) : NaN;
+      const expiresAtMs = Number.isFinite(expiredTs) ? expiredTs - 30_000 : Date.now() + 4 * 60_000;
+      this.stsCache = { accessKeyId, secretAccessKey, sessionToken, serviceId, expiresAtMs };
+      return this.stsCache;
+    })().finally(() => {
+      this.stsInFlight = null;
+    });
+    return this.stsInFlight;
   }
 
   async applyImageUpload({ fileName, size, signal }) {
@@ -444,6 +457,11 @@ export async function uploadLocalImages(images, options) {
           buffer = await fs.readFile(absPath);
         } catch {
           results.push({ src, status: 'failed', error: `无法读取本地图片：${absPath}` });
+          continue;
+        }
+        const maxImageBytes = options.maxImageBytes ?? 20 * 1024 * 1024;
+        if (buffer.length > maxImageBytes) {
+          results.push({ src, status: 'failed', error: `图片体积超限（${(buffer.length / 1024 / 1024).toFixed(1)}MB > ${(maxImageBytes / 1024 / 1024).toFixed(0)}MB）` });
           continue;
         }
         const hash = computeImageFingerprint(buffer);

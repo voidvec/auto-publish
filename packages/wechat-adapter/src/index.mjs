@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -126,29 +126,36 @@ export function buildExternalWechatCommand(options = {}) {
     );
   }
 
-  const runner = options.bunBin || (process.platform === 'win32' ? 'bun.exe' : 'bun');
-  let args;
+  let runner = options.bunBin || (process.platform === 'win32' ? 'bun.exe' : 'bun');
+  let prefixArgs = [];
+  if (!options.bunBin && !options.execImpl) {
+    const probe = spawnSync(runner, ['--version'], { windowsHide: true, timeout: 2000 });
+    if (probe.error || probe.status !== 0) {
+      runner = process.platform === 'win32' ? 'npx.cmd' : 'npx';
+      prefixArgs = ['-y', 'bun'];
+    }
+  }
+  let scriptArgs;
   if (method === 'browser') {
-    args = [scriptPath, '--markdown', resolvedMd, '--theme', theme];
-    if (color) args.push('--color', color);
-    if (options.noCite) args.push('--no-cite');
+    scriptArgs = [scriptPath, '--markdown', resolvedMd, '--theme', theme];
+    if (color) scriptArgs.push('--color', color);
+    if (options.noCite) scriptArgs.push('--no-cite');
   } else {
-    // api or remote-api -> writes strictly to WeChat Official Account Draft Box (draft/add)
-    args = [scriptPath, resolvedMd, '--theme', theme];
-    if (color) args.push('--color', color);
-    if (options.title) args.push('--title', String(options.title));
-    if (options.summary) args.push('--summary', String(options.summary));
-    if (options.author) args.push('--author', String(options.author));
-    if (options.coverImage) args.push('--cover', String(options.coverImage));
-    if (options.sourceUrl) args.push('--source-url', String(options.sourceUrl));
-    if (options.account) args.push('--account', String(options.account));
-    if (options.noCite) args.push('--no-cite');
-    if (method === 'remote-api') args.push('--remote');
+    scriptArgs = [scriptPath, resolvedMd, '--theme', theme];
+    if (color) scriptArgs.push('--color', color);
+    if (options.title) scriptArgs.push('--title', String(options.title));
+    if (options.summary) scriptArgs.push('--summary', String(options.summary));
+    if (options.author) scriptArgs.push('--author', String(options.author));
+    if (options.coverImage) scriptArgs.push('--cover', String(options.coverImage));
+    if (options.sourceUrl) scriptArgs.push('--source-url', String(options.sourceUrl));
+    if (options.account) scriptArgs.push('--account', String(options.account));
+    if (options.noCite) scriptArgs.push('--no-cite');
+    if (method === 'remote-api') scriptArgs.push('--remote');
   }
 
   return {
     command: runner,
-    args,
+    args: [...prefixArgs, ...scriptArgs],
     method,
     scriptPath,
     skillDir: detected.skillDir,
@@ -275,6 +282,13 @@ export class WechatDraftAdapter {
 
     const execImpl = options.execImpl || defaultExecFile;
     if (typeof options.onBeforeRequest === 'function') options.onBeforeRequest();
+    const leaseTimer =
+      typeof options.onBeforeRequest === 'function'
+        ? setInterval(() => {
+            try { options.onBeforeRequest(); } catch { /* ignore */ }
+          }, 10_000)
+        : null;
+    if (leaseTimer?.unref) leaseTimer.unref();
 
     let execOut;
     try {
@@ -285,6 +299,8 @@ export class WechatDraftAdapter {
       });
     } catch (err) {
       throw classifyWechatExecError(err);
+    } finally {
+      if (leaseTimer) clearInterval(leaseTimer);
     }
 
     const combinedOut = `${execOut?.stdout || ''}\n${execOut?.stderr || ''}`;

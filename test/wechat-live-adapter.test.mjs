@@ -125,6 +125,11 @@ test('WeChat Adapter-3: Studio 端到端预检（拦截 SVG 图）、实盘推�
   const svgMd = path.join(articlesDir, 'svg-wechat.md');
   await fs.writeFile(svgMd, '# SVG Test\n\n![bad](./diagram.svg)\n', 'utf8');
 
+  const coverPath = path.join(articlesDir, 'cover.png');
+  await fs.writeFile(
+    coverPath,
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52])
+  );
   const okMd = path.join(articlesDir, 'drogon-wechat.md');
   const rawMd = `---\ntitle: 现代 C++20 Drogon 公众号实战\ndescription: 零拷贝高并发实践\ncover: ./cover.png\n---\n\n正文内容。\n`;
   await fs.writeFile(okMd, rawMd, 'utf8');

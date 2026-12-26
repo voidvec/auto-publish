@@ -902,7 +902,10 @@ export class PublishService {
 
       if (platform === 'juejin') {
         const allowedRoots = sources.map((s) => s.root).filter(Boolean);
-        const localImgs = (compiled.images || []).filter((img) => img.isLocal);
+        const localImgs = [...(compiled.images || []).filter((img) => img.isLocal)];
+        if (compiled.coverImage && !/^https?:\/\//i.test(compiled.coverImage)) {
+          localImgs.push({ src: compiled.coverImage, isLocal: true, line: 1 });
+        }
         const verifiedLocalMap = {};
         for (const img of localImgs) {
           const absImg = path.resolve(path.dirname(resolved.sourcePath), img.src);
@@ -975,6 +978,20 @@ export class PublishService {
               field: 'images',
               line: img.line,
               message: `微信公众号正文不支持 SVG 图片（${img.src}），请先转为 PNG/JPG`,
+            });
+          }
+        }
+        if (compiled.coverImage && !/^https?:\/\//i.test(compiled.coverImage)) {
+          const allowedRoots = sources.map((s) => s.root).filter(Boolean);
+          const absCover = path.resolve(path.dirname(resolved.sourcePath), compiled.coverImage);
+          try {
+            await assertSafeImageFile(absCover, allowedRoots);
+          } catch (secErr) {
+            issues.push({
+              level: 'ERROR',
+              code: 'WECHAT_COVER_INVALID',
+              field: 'coverImage',
+              message: `公众号本地封面图校验未通过 (${compiled.coverImage})：${secErr?.message || String(secErr)}`,
             });
           }
         }
@@ -1206,15 +1223,21 @@ export class PublishService {
       );
 
       if (!dryRun) {
+        const wxMethod = settings.defaults.wechat?.method || 'api';
         const exclusivePlatformGroup =
-          job.platform === 'zhihu' || job.platform === 'csdn' ? ['zhihu', 'csdn'] : null;
+          job.platform === 'zhihu' || job.platform === 'csdn'
+            ? ['zhihu', 'csdn']
+            : job.platform === 'wechat' && wxMethod === 'browser'
+              ? ['wechat']
+              : null;
+        const leaseMs = job.platform === 'wechat' ? Math.max(settings.timeouts.wechatsyncMs + 30_000, 75_000) : 30_000;
         const claim = this.store.claimPushJob({
           jobId: job.job_id,
           batchId: job.batch_id,
           platform: job.platform,
           sourceKey: job.source_key,
           previewHash: job.preview_hash,
-          leaseMs: 30_000,
+          leaseMs,
           exclusivePlatformGroup,
         });
         if (!claim.claimed) {

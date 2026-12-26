@@ -17,7 +17,7 @@ import {
 import { runCli as runJuejinCli } from '@auto-publish/juejin';
 import { ZHIHU_CONTRACT, ZhihuDraftAdapter } from '@auto-publish/zhihu';
 import { CSDN_CONTRACT, CsdnDraftAdapter } from '@auto-publish/csdn';
-import { WECHAT_ADAPTER_CONTRACT, runWechatAdapter } from '@auto-publish/wechat-adapter';
+import { WECHAT_ADAPTER_CONTRACT, WechatDraftAdapter, runWechatAdapter } from '@auto-publish/wechat-adapter';
 import { DevtoDraftWriter, prepareDevtoBody, validateDevtoArticle } from '../../devto/src/index.mjs';
 import { PublishService, createStudioServer, createMcpServer } from '../../studio/src/index.mjs';
 
@@ -172,12 +172,105 @@ export async function runPubCli(argv = process.argv.slice(2)) {
         process.stdout.write(`${JSON.stringify({ ok: true, contract: WECHAT_ADAPTER_CONTRACT, note: '传入 --markdown <path> 可生成外部 baoyu-post-to-wechat 调用描述符。' }, null, 2)}\n`);
         return EXIT_CODES.OK;
       }
-      const res = await runWechatAdapter({
-        markdownPath,
-        dryRun: !rest.includes('--no-dry-run'),
-      });
-      process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
-      return EXIT_CODES.OK;
+      const dryRun = !rest.includes('--no-dry-run');
+      const method = getFlagValue(rest, '--method') || 'api';
+      const theme = getFlagValue(rest, '--theme') || 'default';
+      const skillDir = getFlagValue(rest, '--skill-dir') || '';
+      if (dryRun) {
+        const res = await runWechatAdapter({ markdownPath, dryRun: true, method, theme, skillDir });
+        process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+        return EXIT_CODES.OK;
+      }
+
+      const dbPath = getFlagValue(rest, '--db') || undefined;
+      const explicitSourceKey = getFlagValue(rest, '--source-key');
+      const article = await loadMarkdownArticle(markdownPath, { stripLeadingComments: true });
+      const store = new SqliteStore(dbPath);
+      const sourceKey = explicitSourceKey || normalizeSourceKey('cli', markdownPath);
+      const contentHash = sha256(JSON.stringify({ platform: 'wechat', sourceKey, title: article.title, body: article.body }));
+      const jobId = `job_cli_wechat_${crypto.randomBytes(4).toString('hex')}`;
+      const batchId = `batch_cli_${Date.now()}`;
+      try {
+        const lock = store.getPlatformLock('wechat');
+        if (lock.status === PLATFORM_LOCK_STATUS.LOCKED) {
+          process.stderr.write(`${JSON.stringify({ ok: false, exitCode: EXIT_CODES.RECONCILE_REQUIRED, code: lock.reason_code || 'LOCKED', message: lock.reason_message || '公众号平台已锁定，请在 Studio WebUI 解锁' }, null, 2)}\n`);
+          return EXIT_CODES.RECONCILE_REQUIRED;
+        }
+        const evalRes = store.evaluateRecord('wechat', sourceKey, contentHash, { mode: 'draft' });
+        if (evalRes.action === 'blocked_reconcile') {
+          process.stderr.write(`${JSON.stringify({ ok: false, exitCode: EXIT_CODES.RECONCILE_REQUIRED, code: 'LEDGER_PENDING_RECONCILE', message: evalRes.reason }, null, 2)}\n`);
+          return EXIT_CODES.RECONCILE_REQUIRED;
+        }
+        const claim = store.claimPushJob({
+          jobId,
+          batchId,
+          platform: 'wechat',
+          sourceKey,
+          previewHash: contentHash,
+          leaseMs: 75_000,
+          exclusivePlatformGroup: method === 'browser' ? ['wechat'] : null,
+        });
+        if (!claim.claimed) {
+          const isReconcile = claim.reason === 'PENDING_RECONCILE';
+          const exitCode = isReconcile ? EXIT_CODES.RECONCILE_REQUIRED : EXIT_CODES.ERROR;
+          process.stderr.write(`${JSON.stringify({ ok: false, exitCode, code: claim.reason, message: isReconcile ? '检测到未核验记录或已回收僵尸任务，请先在 Studio WebUI 对账' : '公众号推送任务进行中' }, null, 2)}\n`);
+          return exitCode;
+        }
+        const adapter = new WechatDraftAdapter({ method, theme, skillDir });
+        try {
+          const res = await adapter.pushDraft({
+            dryRun: false,
+            markdownPath,
+            title: article.title,
+            summary: article.briefContent,
+            coverImage: article.coverImage,
+            onBeforeRequest: () => store.renewJobLease(jobId, 30_000),
+          });
+          store.upsertRecord({
+            platform: 'wechat',
+            source_key: sourceKey,
+            source_path: path.resolve(markdownPath),
+            title: article.title,
+            raw_hash: article.rawFingerprint,
+            content_hash: contentHash,
+            state: SQLITE_STATES.DRAFT,
+            draft_id: res.draftId || null,
+            draft_url: res.draftUrl,
+            last_error: null,
+          });
+          store.updateJob(jobId, { stage: 'DONE', exit_code: EXIT_CODES.OK, draft_url: res.draftUrl, finished_at: new Date().toISOString() });
+          store.appendAuditLog({ jobId, platform: 'wechat', stage: 'DONE', exitCode: EXIT_CODES.OK, message: `[cli] 公众号草稿已写入 media_id=${res.draftId || '-'}` });
+          process.stdout.write(`${JSON.stringify({ ok: true, dryRun: false, sourceKey, ...res }, null, 2)}\n`);
+          return EXIT_CODES.OK;
+        } catch (pushErr) {
+          const exitCode = typeof pushErr?.exitCode === 'number' ? pushErr.exitCode : EXIT_CODES.ERROR;
+          if (exitCode === EXIT_CODES.AUTH_FAILED) {
+            store.lockPlatform('wechat', { reasonCode: pushErr.code || 'WECHAT_AUTH_FAILED', reasonMessage: pushErr.message });
+          }
+          if (exitCode === EXIT_CODES.RECONCILE_REQUIRED) {
+            store.upsertRecord({
+              platform: 'wechat',
+              source_key: sourceKey,
+              source_path: path.resolve(markdownPath),
+              title: article.title,
+              state: SQLITE_STATES.PENDING_RECONCILE,
+              draft_id: evalRes.record?.draft_id || null,
+              draft_url: evalRes.record?.draft_url || buildPlatformDraftUrl('wechat', null),
+              last_error: pushErr.message,
+            });
+          }
+          store.updateJob(jobId, {
+            stage: exitCode === EXIT_CODES.RECONCILE_REQUIRED ? 'PENDING_RECONCILE' : 'FAILED',
+            exit_code: exitCode,
+            error_code: pushErr.code || 'ERROR',
+            error_message: redactSecrets(pushErr.message || String(pushErr)),
+            finished_at: new Date().toISOString(),
+          });
+          throw pushErr;
+        }
+      } finally {
+        store.close();
+      }
     }
     if (platform === 'devto') {
       const markdownPath = getFlagValue(rest, '--markdown');
