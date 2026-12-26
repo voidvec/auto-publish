@@ -58,8 +58,8 @@ function isAllowedOrigin(originHeader, port) {
   try {
     const u = new URL(originHeader);
     const validHost = u.hostname === '127.0.0.1' || u.hostname === 'localhost';
-    const validPort = !u.port || Number(u.port) === Number(port);
-    return validHost && validPort;
+    const originPort = u.port ? Number(u.port) : u.protocol === 'https:' ? 443 : 80;
+    return validHost && originPort === Number(port);
   } catch {
     return false;
   }

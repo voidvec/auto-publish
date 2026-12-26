@@ -1,5 +1,3 @@
-import { splitMarkdownSegments } from './content.mjs';
-
 const ALLOWED_FOREM_TAGS = new Set([
   'raw',
   'endraw',
@@ -98,8 +96,73 @@ function isAllowedForemTag(tagExpr) {
 }
 
 /**
+ * CommonMark-compliant inline code span splitter:
+ * Correctly handles multi-backtick spans containing inner backticks, e.g. `` `{{ x }}` ``.
+ */
+function transformProseBlock(text, onWrap) {
+  const transformPlain = (prose) =>
+    prose.replace(/(\{%[\s\S]*?%\}|\{\{|\}\})/g, (token) => {
+      if (token.startsWith('{%') && isAllowedForemTag(token)) {
+        return token;
+      }
+      onWrap();
+      return `{% raw %}${token}{% endraw %}`;
+    });
+
+  let out = '';
+  let plainStart = 0;
+  let i = 0;
+  const len = text.length;
+
+  while (i < len) {
+    if (text[i] === '`') {
+      let ticks = 0;
+      while (i + ticks < len && text[i + ticks] === '`') ticks++;
+      const delim = '`'.repeat(ticks);
+
+      // Search for matching closing run of exact length `ticks`
+      let searchIdx = i + ticks;
+      let closeIdx = -1;
+      while (searchIdx < len) {
+        const found = text.indexOf(delim, searchIdx);
+        if (found === -1) break;
+        const beforeIsTick = found > 0 && text[found - 1] === '`';
+        const afterIsTick = found + ticks < len && text[found + ticks] === '`';
+        if (!beforeIsTick && !afterIsTick) {
+          closeIdx = found;
+          break;
+        }
+        // Skip over longer tick run
+        searchIdx = found + 1;
+      }
+
+      if (closeIdx !== -1) {
+        if (i > plainStart) {
+          out += transformPlain(text.slice(plainStart, i));
+        }
+        // Preserve inline code span verbatim
+        out += text.slice(i, closeIdx + ticks);
+        i = closeIdx + ticks;
+        plainStart = i;
+        continue;
+      }
+      // Unclosed backtick run -> treat as plain text
+      i += ticks;
+      continue;
+    }
+    i++;
+  }
+
+  if (plainStart < len) {
+    out += transformPlain(text.slice(plainStart));
+  }
+  return out;
+}
+
+/**
  * Protect plain prose segments against Forem Liquid template collisions (`{{`, `}}`, non-whitelisted `{% ... %}`).
- * - Strictly preserves fenced code blocks, inline backtick code, and existing `{% raw %}...{% endraw %}` blocks (idempotent).
+ * - Strictly preserves fenced code blocks, single/multi-backtick inline code spans, and existing `{% raw %}...{% endraw %}` blocks (idempotent).
+ * - Supports multiline Liquid tags in prose outside fenced blocks.
  * - Converts 4-space indented code blocks to fenced code blocks first.
  */
 export function protectDevtoLiquidProse(markdown) {
@@ -115,71 +178,58 @@ export function protectDevtoLiquidProse(markdown) {
     // Odd indices are existing {% raw %}...{% endraw %} blocks -> keep verbatim
     if (idx % 2 === 1) return part;
 
-    // Step 2: Process line-by-line preserving fenced code blocks and inline code
-    const segments = splitMarkdownSegments(part);
-    const byLine = new Map();
-    const fenceBlocks = [];
-
-    // Reconstruct exact structure while only transforming `prose` segments
+    // Step 2: Partition into fenced code blocks vs contiguous prose chunks (preserving multiline Liquid tags)
     const lines = part.split('\n');
-    const lineProseTransform = (lineText) => {
-      let cursor = 0;
-      let res = '';
-      const inlineRe = /(`+)([^`]*?)\1/g;
-      let m;
-      const transformProse = (prose) => {
-        // Match either {% ... %} tags or {{ / }} braces
-        return prose.replace(/(\{%[\s\S]*?%\}|\{\{|\}\})/g, (token) => {
-          if (token.startsWith('{%') && isAllowedForemTag(token)) {
-            return token;
-          }
-          wrappedCount += 1;
-          return `{% raw %}${token}{% endraw %}`;
-        });
-      };
-
-      while ((m = inlineRe.exec(lineText)) !== null) {
-        if (m.index > cursor) {
-          res += transformProse(lineText.slice(cursor, m.index));
-        }
-        res += m[0]; // inline code untouched!
-        cursor = m.index + m[0].length;
-      }
-      if (cursor < lineText.length) {
-        res += transformProse(lineText.slice(cursor));
-      }
-      return res;
-    };
-
-    // Walk lines with fence tracking so fenced blocks remain 100% untouched
+    const chunks = [];
+    let currentProse = [];
     let inFence = false;
     let fenceChar = '';
     let fenceLen = 0;
-    const outLines = [];
+    let currentFence = [];
+
+    const flushProse = () => {
+      if (currentProse.length > 0) {
+        chunks.push({ type: 'prose', text: currentProse.join('\n') });
+        currentProse = [];
+      }
+    };
+
     for (const line of lines) {
       const fm = line.match(/^\s*(`{3,}|~{3,})(.*)$/);
       if (inFence) {
-        outLines.push(line);
+        currentFence.push(line);
         if (fm && fm[1][0] === fenceChar && fm[1].length >= fenceLen && fm[2].trim() === '') {
+          chunks.push({ type: 'fence', text: currentFence.join('\n') });
+          currentFence = [];
           inFence = false;
         }
         continue;
       }
       if (fm) {
+        flushProse();
         inFence = true;
         fenceChar = fm[1][0];
         fenceLen = fm[1].length;
-        outLines.push(line);
+        currentFence = [line];
         continue;
       }
-      outLines.push(lineProseTransform(line));
+      currentProse.push(line);
     }
 
-    // Keep reference to segments unused check clean
-    void segments;
-    void byLine;
-    void fenceBlocks;
-    return outLines.join('\n');
+    flushProse();
+    if (currentFence.length > 0) {
+      chunks.push({ type: 'fence', text: currentFence.join('\n') });
+    }
+
+    return chunks
+      .map((chunk) =>
+        chunk.type === 'fence'
+          ? chunk.text
+          : transformProseBlock(chunk.text, () => {
+              wrappedCount += 1;
+            })
+      )
+      .join('\n');
   });
 
   if (wrappedCount > 0) {

@@ -227,6 +227,8 @@ flowchart TB
 
 ### 6.2 `stdio` MCP Tool 清单（与 WebUI 共用 `PublishService` + SQLite）
 
+> **权限边界修订说明**：本节原列出的 `studio_reconcile_record` 与 `studio_unlock_platform` 已在 `docs/overseas-publish-architecture-v1.3.md` §6 中正式收回，MCP 仅开放 6 个只读/预检/推草稿/查状态工具，所有高危恢复动作仅限 Studio WebUI 人工点击。
+
 | Tool 名称 | 入参 | 核心返回 |
 | --- | --- | --- |
 | `studio_list_articles` | `sourceId?`, `query?` | `sourceKey`、解析标题、推荐平台、最近推送状态 |

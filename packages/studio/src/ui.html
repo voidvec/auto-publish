@@ -331,7 +331,7 @@ function renderPlatformLinkBtn(url, label, primary = false) {
   if (!url) return '';
   const cls = primary ? 'btn sm primary' : 'btn sm';
   if (state.useIsolatedChrome) {
-    return `<button class="${cls}" onclick="openInIsolatedBrowser('${esc(url)}')">${esc(label)}（独立浏览器）</button>`;
+    return `<button class="${cls}" data-action="open-isolated" data-url="${esc(url)}">${esc(label)}（独立浏览器）</button>`;
   }
   return `<a class="${cls}" href="${esc(url)}" target="_blank" rel="noopener">${esc(label)}</a>`;
 }
@@ -386,7 +386,7 @@ async function loadArticles() {
       return `<span class="pill ${cls}">${esc(PLATFORM_LABELS[p] || p)}:${esc(r.state)}</span>`;
     }).join('');
     return `
-      <div class="article-item ${state.selectedKey === a.sourceKey ? 'selected' : ''}" onclick="selectArticle('${esc(a.sourceKey)}')">
+      <div class="article-item ${state.selectedKey === a.sourceKey ? 'selected' : ''}" data-action="select-article" data-source-key="${esc(a.sourceKey)}">
         <div class="article-title">${esc(a.title)}</div>
         <div class="article-meta">
           <span>${esc(a.fileName)}</span>
@@ -418,22 +418,26 @@ function collectOverrides() {
   const title = document.getElementById('ov-title')?.value?.trim() || '';
   const category = document.getElementById('ov-category')?.value?.trim() || '';
   const tags = document.getElementById('ov-tags')?.value?.trim() || '';
+  const devtoTags = document.getElementById('ov-devto-tags')?.value?.trim() || '';
   const brief = document.getElementById('ov-brief')?.value?.trim() || '';
   const canonicalUrl = document.getElementById('ov-canonical')?.value?.trim() || '';
   const series = document.getElementById('ov-series')?.value?.trim() || '';
   const aiDisclosureLevel = document.getElementById('ov-devto-ai')?.value || '';
   const defaultTags = (parsed.tags || []).join(',');
+  const defaultAsciiTags = (parsed.tags || []).filter((t) => /^[a-zA-Z0-9+#.\s/_-]+$/.test(String(t))).join(',');
   const out = {};
   for (const p of state.selectedPlatforms) {
     out[p] = {};
     if (title && title !== (parsed.title || '')) out[p].title = title;
-    if (category && category !== (parsed.category || '')) out[p].category = category;
-    if (tags && tags !== defaultTags) out[p].tags = tags;
     if (brief && brief !== (parsed.briefContent || '')) out[p].brief = brief;
     if (p === 'devto') {
+      if (devtoTags && devtoTags !== defaultAsciiTags) out[p].tags = devtoTags;
       if (canonicalUrl && canonicalUrl !== (parsed.canonicalUrl || '')) out[p].canonicalUrl = canonicalUrl;
       if (series && series !== (parsed.series || '')) out[p].series = series;
       if (aiDisclosureLevel) out[p].aiDisclosureLevel = aiDisclosureLevel;
+    } else {
+      if (category && category !== (parsed.category || '')) out[p].category = category;
+      if (tags && tags !== defaultTags) out[p].tags = tags;
     }
   }
   return out;
@@ -444,14 +448,14 @@ function renderDiagnosisCard(diag, platform) {
   const isReconcile = diag.severity === 'reconcile_required';
   const stepsHtml = (diag.steps || []).map((s) => `<li>${esc(s)}</li>`).join('');
   const copyHtml = diag.copyCommand
-    ? `<div class="code-copy">${esc(diag.copyCommand)}</div><button class="btn sm" onclick="copyText('${esc(diag.copyCommand)}')">一键复制启动命令</button>`
+    ? `<div class="code-copy">${esc(diag.copyCommand)}</div><button class="btn sm" data-action="copy-text" data-text="${esc(diag.copyCommand)}">一键复制启动命令</button>`
     : '';
   const helpBtn = diag.helpUrl ? renderPlatformLinkBtn(diag.helpUrl, '打开平台页面', false) : '';
   const actionBtn = diag.quickAction?.type === 'probe_and_retry'
-    ? `<button class="btn sm primary" onclick="unlockAndRetry('${esc(platform)}')">${esc(diag.quickAction.label)}</button>`
+    ? `<button class="btn sm primary" data-action="unlock-retry" data-platform="${esc(platform)}">${esc(diag.quickAction.label)}</button>`
     : isReconcile && state.selectedKey
-      ? `<button class="btn sm" onclick="reconcileFromWorkbench('${esc(platform)}','draft')">确认已生成（标记草稿）</button>
-         <button class="btn sm primary" onclick="reconcileFromWorkbench('${esc(platform)}','reset')">确认未生成（解锁重推）</button>`
+      ? `<button class="btn sm" data-action="reconcile-wb" data-platform="${esc(platform)}" data-resolution="draft">确认已生成（标记草稿）</button>
+         <button class="btn sm primary" data-action="reconcile-wb" data-platform="${esc(platform)}" data-resolution="reset">确认未生成（解锁重推）</button>`
       : '';
   const detailHtml = diag.detail
     ? `<details open style="margin-top:8px;"><summary class="muted" style="cursor:pointer;">原始脱敏诊断详情</summary><div class="code-copy" style="white-space:pre-wrap;word-break:break-all;">${esc(diag.detail)}</div></details>`
@@ -473,6 +477,8 @@ function renderWorkbench() {
   const juejinOv = d.overridesByPlatform?.juejin || {};
   const devtoOv = d.overridesByPlatform?.devto || {};
   const initTags = Array.isArray(juejinOv.tags) ? juejinOv.tags.join(',') : (juejinOv.tags || (d.parsed.tags || []).join(','));
+  const asciiParsedTags = (d.parsed.tags || []).filter((t) => /^[a-zA-Z0-9+#.\s/_-]+$/.test(String(t))).join(',');
+  const initDevtoTags = Array.isArray(devtoOv.tags) ? devtoOv.tags.join(',') : (devtoOv.tags || asciiParsedTags);
   const platformsHtml = ['juejin', 'zhihu', 'csdn', 'wechat', 'devto'].map((p) => {
     const info = state.platformsInfo[p] || {};
     const locked = info.lock?.status === 'LOCKED';
@@ -499,10 +505,11 @@ function renderWorkbench() {
     <details open style="margin-bottom:14px;">
       <summary style="cursor:pointer;font-weight:600;">临时元信息微调（仅本次推送生效，绝不修改原稿）</summary>
       <div class="override-grid">
-        <div class="field"><label>标题</label><input id="ov-title" value="${esc(juejinOv.title || d.parsed.title || '')}" /></div>
+        <div class="field"><label>标题</label><input id="ov-title" value="${esc(juejinOv.title || devtoOv.title || d.parsed.title || '')}" /></div>
         <div class="field"><label>分类（掘金必填）</label><input id="ov-category" value="${esc(juejinOv.category || d.parsed.category || '')}" /></div>
-        <div class="field"><label>标签（逗号分隔，掘金最多3个 / Dev.to最多4个）</label><input id="ov-tags" value="${esc(initTags)}" /></div>
-        <div class="field"><label>摘要（掘金100字 / Dev.to 160字符）</label><input id="ov-brief" value="${esc(juejinOv.brief || d.parsed.briefContent || '')}" /></div>
+        <div class="field"><label>国内平台标签（掘金最多3个，与 Dev.to 隔离）</label><input id="ov-tags" value="${esc(initTags)}" /></div>
+        <div class="field"><label>Dev.to 英文标签（最多4个，独立覆写不串台）</label><input id="ov-devto-tags" value="${esc(initDevtoTags)}" placeholder="cpp,backend,opensource" /></div>
+        <div class="field"><label>摘要（掘金100字 / Dev.to 160字符）</label><input id="ov-brief" value="${esc(juejinOv.brief || devtoOv.brief || d.parsed.briefContent || '')}" /></div>
         <div class="field"><label>Canonical URL（Dev.to 可选，建议先上 Hexo 博客）</label><input id="ov-canonical" value="${esc(devtoOv.canonicalUrl || d.parsed.canonicalUrl || '')}" placeholder="https://blog.c0ding.cc/..." /></div>
         <div class="field"><label>Series（Dev.to 系列名，可选）</label><input id="ov-series" value="${esc(devtoOv.series || d.parsed.series || '')}" /></div>
         <div class="field">
@@ -678,12 +685,12 @@ async function loadRecords() {
     const cls = r.state === 'DRAFT' || r.state === 'PUBLISHED' ? 'ok' : r.state === 'PENDING_RECONCILE' ? 'warn' : 'err';
     const openBtn = renderPlatformLinkBtn(r.draft_url, '打开草稿箱编辑', true);
     const reconcileBtns = r.state === 'PENDING_RECONCILE'
-      ? `${r.platform === 'devto' ? `<button class="btn sm" onclick="doDevtoScanReconcile('${esc(r.source_key)}')">一键分页对账</button>` : ''}
-         <button class="btn sm" onclick="doReconcile('${esc(r.platform)}','${esc(r.source_key)}','draft')">已生成(标草稿)</button>
-         <button class="btn sm" onclick="doReconcile('${esc(r.platform)}','${esc(r.source_key)}','reset')">未生成(解锁)</button>`
+      ? `${r.platform === 'devto' ? `<button class="btn sm" data-action="devto-scan" data-source-key="${esc(r.source_key)}">一键分页对账</button>` : ''}
+         <button class="btn sm" data-action="reconcile-rec" data-platform="${esc(r.platform)}" data-source-key="${esc(r.source_key)}" data-resolution="draft">已生成(标草稿)</button>
+         <button class="btn sm" data-action="reconcile-rec" data-platform="${esc(r.platform)}" data-source-key="${esc(r.source_key)}" data-resolution="reset">未生成(解锁)</button>`
       : '';
     const unbindBtn = r.draft_id
-      ? `<button class="btn sm danger" onclick="doUnbind('${esc(r.platform)}','${esc(r.source_key)}')">解绑草稿ID</button>`
+      ? `<button class="btn sm danger" data-action="unbind-rec" data-platform="${esc(r.platform)}" data-source-key="${esc(r.source_key)}">解绑草稿ID</button>`
       : '';
     return `
       <tr>
@@ -951,6 +958,20 @@ async function openInIsolatedBrowser(url) {
 function copyText(text) {
   navigator.clipboard?.writeText(text).then(() => alert('已复制启动命令到剪贴板'));
 }
+
+document.addEventListener('click', (ev) => {
+  const el = ev.target?.closest?.('[data-action]');
+  if (!el) return;
+  const action = el.dataset.action;
+  if (action === 'select-article') selectArticle(el.dataset.sourceKey || '');
+  else if (action === 'open-isolated') openInIsolatedBrowser(el.dataset.url || '');
+  else if (action === 'copy-text') copyText(el.dataset.text || '');
+  else if (action === 'unlock-retry') unlockAndRetry(el.dataset.platform || '');
+  else if (action === 'reconcile-wb') reconcileFromWorkbench(el.dataset.platform || '', el.dataset.resolution || '');
+  else if (action === 'devto-scan') doDevtoScanReconcile(el.dataset.sourceKey || '');
+  else if (action === 'reconcile-rec') doReconcile(el.dataset.platform || '', el.dataset.sourceKey || '', el.dataset.resolution || '');
+  else if (action === 'unbind-rec') doUnbind(el.dataset.platform || '', el.dataset.sourceKey || '');
+});
 
 async function initApp() {
   try {

@@ -461,7 +461,16 @@ export class SqliteStore {
    * reject if record is PENDING_RECONCILE or an active PUSHING job holds a valid lease,
    * or atomically claim the PUSHING slot inside BEGIN IMMEDIATE.
    */
-  claimPushJob({ jobId, batchId, platform, sourceKey, previewHash = null, leaseMs = 30_000, nowMs = Date.now() }) {
+  claimPushJob({
+    jobId,
+    batchId,
+    platform,
+    sourceKey,
+    previewHash = null,
+    leaseMs = 30_000,
+    nowMs = Date.now(),
+    exclusivePlatformGroup = null,
+  }) {
     const nowIso = new Date(nowMs).toISOString();
     const leaseIso = new Date(nowMs + leaseMs).toISOString();
     this.db.exec('BEGIN IMMEDIATE');
@@ -510,7 +519,7 @@ export class SqliteStore {
         };
       }
 
-      // 3. Reject if an unexpired PUSHING job is already active
+      // 3. Reject if an unexpired PUSHING job is already active for this (platform, sourceKey)
       const active = this.db
         .prepare(
           `SELECT * FROM publish_jobs
@@ -520,6 +529,23 @@ export class SqliteStore {
       if (active) {
         this.db.exec('COMMIT');
         return { claimed: false, reason: 'JOB_ALREADY_RUNNING', activeJob: active };
+      }
+
+      // 3b. Cross-process exclusive platform group check (e.g. Wechatsync 9527 shared by zhihu & csdn)
+      if (Array.isArray(exclusivePlatformGroup) && exclusivePlatformGroup.length > 0) {
+        const placeholders = exclusivePlatformGroup.map(() => '?').join(', ');
+        const groupActive = this.db
+          .prepare(
+            `SELECT * FROM publish_jobs
+             WHERE platform IN (${placeholders}) AND stage = 'PUSHING'
+               AND (lease_expires_at IS NULL OR lease_expires_at >= ?)
+             LIMIT 1`
+          )
+          .get(...exclusivePlatformGroup, nowIso);
+        if (groupActive) {
+          this.db.exec('COMMIT');
+          return { claimed: false, reason: 'PLATFORM_BUSY', activeJob: groupActive };
+        }
       }
 
       // 4. Atomically claim the PUSHING slot (insert or upgrade queued job)

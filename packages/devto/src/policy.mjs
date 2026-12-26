@@ -181,8 +181,10 @@ export async function validateDevtoArticle(article, policy = {}, options = {}) {
     }
   }
 
-  // Prose-only checks: blocked commercial storefront links + Chinese residue warning
+  // Prose-only checks: blocked commercial storefront links + soft promo phrases + Chinese residue warning
   let cjkWarned = false;
+  const softPromoPhrases = (policy.soft_promotional_phrases || []).map((p) => String(p).toLowerCase()).filter(Boolean);
+  const warnedPhrases = new Set();
   const urlRe = /https?:\/\/([a-zA-Z0-9.-]+)(?:\/[^\s)\]"']*)?/gi;
   for (const seg of splitMarkdownSegments(article.body || '')) {
     if (seg.type !== 'prose') continue;
@@ -197,6 +199,19 @@ export async function validateDevtoArticle(article, policy = {}, options = {}) {
           field: 'body',
           line: seg.line,
           message: `Dev.to 合规拦截商业成交页或短链："${m[0]}"（商业推广请放自有博客，正文仅保留开源仓库与技术内容）`,
+        });
+      }
+    }
+    const lowerSeg = seg.content.toLowerCase();
+    for (const phrase of softPromoPhrases) {
+      if (!warnedPhrases.has(phrase) && lowerSeg.includes(phrase)) {
+        warnedPhrases.add(phrase);
+        issues.push({
+          level: 'WARN',
+          code: 'DEVTO_SOFT_PROMO_PHRASE',
+          field: 'body',
+          line: seg.line,
+          message: `检测到疑似商业推广话术 "${phrase}"：Dev.to 社区规则禁止在 AI 辅助技术文中夹带商业促销，发布前建议弱化或移除`,
         });
       }
     }

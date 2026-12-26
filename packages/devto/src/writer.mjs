@@ -32,6 +32,32 @@ async function defaultSleep(ms) {
   await new Promise((r) => setTimeout(r, ms));
 }
 
+export function parseRetryAfterMs(headerVal, attempt = 1) {
+  const raw = String(headerVal || '').trim();
+  if (raw) {
+    const sec = Number(raw);
+    if (Number.isFinite(sec) && sec > 0) return Math.min(60_000, Math.round(sec * 1000));
+    const dateMs = Date.parse(raw);
+    if (Number.isFinite(dateMs)) {
+      const delta = dateMs - Date.now();
+      if (delta > 0) return Math.min(60_000, delta);
+    }
+  }
+  return Math.min(5000, 1000 * attempt);
+}
+
+export function buildDevtoEditUrl(rawUrl) {
+  if (!rawUrl) return 'https://dev.to/dashboard';
+  try {
+    const u = new URL(String(rawUrl));
+    const cleanPath = u.pathname.replace(/\/+$/, '');
+    u.pathname = cleanPath.endsWith('/edit') ? cleanPath : `${cleanPath}/edit`;
+    return u.toString();
+  } catch {
+    return `${String(rawUrl).replace(/\/+$/, '')}/edit`;
+  }
+}
+
 export class DevtoDraftWriter {
   constructor(options = {}) {
     this.apiKey = String(options.apiKey ?? process.env.DEVTO_API_KEY ?? '').trim();
@@ -176,7 +202,7 @@ export class DevtoDraftWriter {
             draftId: String(hit.id),
             title: hit.title,
             published: Boolean(hit.published),
-            draftUrl: hit.url ? `${String(hit.url).replace(/\/+$/, '')}/edit` : 'https://dev.to/dashboard',
+            draftUrl: buildDevtoEditUrl(hit.url),
             canonicalUrl: hit.canonical_url || null,
           },
         };
@@ -197,7 +223,7 @@ export class DevtoDraftWriter {
             draftId: String(hit.id),
             title: hit.title,
             published: Boolean(hit.published),
-            draftUrl: hit.url ? `${String(hit.url).replace(/\/+$/, '')}/edit` : 'https://dev.to/dashboard',
+            draftUrl: buildDevtoEditUrl(hit.url),
           },
         };
       }
@@ -269,8 +295,7 @@ export class DevtoDraftWriter {
         if (attempt > this.maxRetries429) {
           throw new RateLimitError('Dev.to 触发频率限制（HTTP 429），退避重试已耗尽');
         }
-        const retryAfterSec = Number(res.headers?.get?.('retry-after') || 0);
-        const waitMs = retryAfterSec > 0 ? retryAfterSec * 1000 : Math.min(5000, 1000 * attempt);
+        const waitMs = parseRetryAfterMs(res.headers?.get?.('retry-after'), attempt);
         await this.sleepFn(waitMs);
         continue;
       }
@@ -288,8 +313,11 @@ export class DevtoDraftWriter {
 
       if (res.status === 422) {
         const text = redactSecrets(await res.text().catch(() => ''));
-        throw new PolicyBlockedError(`Dev.to 拒绝了本次草稿字段（HTTP 422）：${text.slice(0, 300)}`, [
-          { level: 'ERROR', code: 'DEVTO_UNPROCESSABLE', field: 'article', message: text.slice(0, 300) },
+        const aiHint = body?.article?.ai_disclosure_level
+          ? '（提示：若远端站点暂未启用 ai_disclosure_level 字段，可将 AI 披露留空后重试）'
+          : '';
+        throw new PolicyBlockedError(`Dev.to 拒绝了本次草稿字段（HTTP 422）：${text.slice(0, 300)}${aiHint}`, [
+          { level: 'ERROR', code: 'DEVTO_UNPROCESSABLE', field: 'article', message: `${text.slice(0, 300)}${aiHint}` },
         ]);
       }
 
@@ -366,9 +394,7 @@ export class DevtoDraftWriter {
         { signal, onBeforeRequest }
       );
       const id = String(updated?.id || existingDraftId);
-      const draftUrl = updated?.url
-        ? `${String(updated.url).replace(/\/+$/, '')}/edit`
-        : 'https://dev.to/dashboard';
+      const draftUrl = buildDevtoEditUrl(updated?.url);
       return {
         action: 'updated_draft',
         draftId: id,
@@ -386,9 +412,7 @@ export class DevtoDraftWriter {
       { signal, onBeforeRequest }
     );
     const id = String(created?.id || '');
-    const draftUrl = created?.url
-      ? `${String(created.url).replace(/\/+$/, '')}/edit`
-      : 'https://dev.to/dashboard';
+    const draftUrl = buildDevtoEditUrl(created?.url);
     return {
       action: 'created_draft',
       draftId: id,

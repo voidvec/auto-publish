@@ -206,6 +206,7 @@ export class PublishService {
           };
     this.platformSemaphores = new Map(SUPPORTED_PLATFORMS.map((p) => [p, new Semaphore(1)]));
     this.activeBatches = new Map();
+    this.canonicalProbeCache = new Map();
   }
 
   close() {
@@ -896,6 +897,25 @@ export class PublishService {
       } else if (platform === 'csdn') {
         issues.push(...runProseComplianceChecks(compiled.body, policyCfg));
       } else if (platform === 'devto') {
+        const cachedFetch = async (url, init) => {
+          const key = String(url);
+          const hit = this.canonicalProbeCache.get(key);
+          if (hit && Date.now() - hit.ts < 60_000) {
+            return {
+              status: hit.status,
+              headers: { get: () => null },
+              async text() { return hit.body; },
+            };
+          }
+          const res = await this.fetchImpl(url, init);
+          const body = await res.text();
+          this.canonicalProbeCache.set(key, { ts: Date.now(), status: res.status, body });
+          return {
+            status: res.status,
+            headers: res.headers,
+            async text() { return body; },
+          };
+        };
         const devtoPolicy = await validateDevtoArticle(
           {
             ...compiled,
@@ -905,7 +925,7 @@ export class PublishService {
           policyCfg,
           {
             probeCanonical: true,
-            fetchImpl: this.fetchImpl,
+            fetchImpl: cachedFetch,
             probeTimeoutMs: settings.timeouts.probeMs,
           }
         );
@@ -1094,6 +1114,8 @@ export class PublishService {
       );
 
       if (!dryRun) {
+        const exclusivePlatformGroup =
+          job.platform === 'zhihu' || job.platform === 'csdn' ? ['zhihu', 'csdn'] : null;
         const claim = this.store.claimPushJob({
           jobId: job.job_id,
           batchId: job.batch_id,
@@ -1101,12 +1123,19 @@ export class PublishService {
           sourceKey: job.source_key,
           previewHash: job.preview_hash,
           leaseMs: 30_000,
+          exclusivePlatformGroup,
         });
         if (!claim.claimed) {
           if (claim.reason === 'PENDING_RECONCILE') {
             throw new ReconcileRequiredError(
               '该文章存在未核验的异常记录（或刚回收过期僵尸任务），禁止自动重推，请先在 WebUI 对账。',
               { code: 'LEDGER_PENDING_RECONCILE' }
+            );
+          }
+          if (claim.reason === 'PLATFORM_BUSY') {
+            throw new PublishCoreError(
+              '另一进程（Studio/MCP）正在占用 Wechatsync 9527 桥接推送知乎/CSDN，请稍后重试。',
+              { code: 'JOB_ALREADY_RUNNING', exitCode: EXIT_CODES.ERROR }
             );
           }
           throw new PublishCoreError('同一篇文章在同一平台已有推送任务正在执行，已拒绝重复提交。', {

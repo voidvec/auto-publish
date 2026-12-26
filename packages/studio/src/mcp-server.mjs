@@ -292,9 +292,30 @@ export function createMcpServer({
       queue.forEach((item, idx) => validatePushItem(item, idx));
       const dryRun = Boolean(args.dryRun);
 
-      // Strictly serial execution queue for safety & rate-limit compliance
+      // Strictly serial execution queue with immediate circuit-break on auth/captcha/rate-limit/reconcile
+      const CIRCUIT_BREAK_CODES = new Set([
+        'AUTH_FAILED',
+        'JUEJIN_AUTH_FAILED',
+        'DEVTO_AUTH_FAILED',
+        'AUTH_OR_CAPTCHA_REQUIRED',
+        'WECHATSYNC_BRIDGE_UNREACHABLE',
+        'WECHATSYNC_TOKEN_MISMATCH',
+        'RATE_LIMITED',
+        'LEDGER_PENDING_RECONCILE',
+      ]);
       const results = [];
+      let circuitBrokenReason = null;
+
       for (const item of queue) {
+        if (circuitBrokenReason) {
+          results.push({
+            sourceKey: item.sourceKey,
+            skipped: true,
+            reason: 'skipped_circuit_break',
+            detail: `前序文章触发 ${circuitBrokenReason}，已熔断跳过剩余队列`,
+          });
+          continue;
+        }
         const sanitizedOverrides = sanitizeMcpOverrides(item.overridesByPlatform);
         const batch = await service.startPushBatch({
           sourceKey: item.sourceKey,
@@ -312,16 +333,31 @@ export function createMcpServer({
           allFinished: status.allFinished,
           jobs: status.jobs,
         });
+        const breakerJob = (status.jobs || []).find(
+          (j) =>
+            j.stage === 'PENDING_RECONCILE' ||
+            CIRCUIT_BREAK_CODES.has(j.error_code) ||
+            j.exit_code === EXIT_CODES.AUTH_FAILED ||
+            j.exit_code === EXIT_CODES.RATE_LIMITED ||
+            j.exit_code === EXIT_CODES.RECONCILE_REQUIRED
+        );
+        if (breakerJob) {
+          circuitBrokenReason = breakerJob.error_code || breakerJob.stage;
+        }
       }
 
-      const hasFailure = results.some((r) =>
-        (r.jobs || []).some((j) => j.stage === 'FAILED' || j.stage === 'PENDING_RECONCILE')
-      );
+      const hasFailure =
+        Boolean(circuitBrokenReason) ||
+        results.some((r) =>
+          (r.jobs || []).some((j) => j.stage === 'FAILED' || j.stage === 'PENDING_RECONCILE')
+        );
       return formatToolResult(
         {
           ok: !hasFailure,
           dryRun,
-          serialCount: results.length,
+          serialCount: results.filter((r) => !r.skipped).length,
+          circuitBroken: Boolean(circuitBrokenReason),
+          circuitBrokenReason,
           results,
           note: hasFailure
             ? '部分任务未完成或进入 PENDING_RECONCILE；如需解锁平台锁、核验对账或解绑草稿 ID，请在本地 Studio WebUI 中人工操作。'
@@ -452,7 +488,9 @@ export function createMcpServer({
 
   function start() {
     rl = readline.createInterface({ input, crlfDelay: Infinity });
-    rl.on('line', async (line) => {
+    let lineQueue = Promise.resolve();
+
+    const processLine = async (line) => {
       const trimmed = line.trim();
       if (!trimmed) return;
       let parsed;
@@ -468,11 +506,26 @@ export function createMcpServer({
       }
       const res = await handleMessage(parsed);
       if (res) writeMessage(res);
+    };
+
+    rl.on('line', (line) => {
+      lineQueue = lineQueue
+        .then(() => processLine(line))
+        .catch((err) => {
+          writeMessage({
+            jsonrpc: '2.0',
+            id: null,
+            error: { code: -32603, message: redactSecrets(err?.message || String(err)) },
+          });
+        });
     });
+
     return new Promise((resolve) => {
       rl.once('close', () => {
-        closed = true;
-        resolve();
+        lineQueue.finally(() => {
+          closed = true;
+          resolve();
+        });
       });
     });
   }

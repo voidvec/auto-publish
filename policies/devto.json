@@ -37,5 +37,15 @@
     "some_ai",
     "fully_autonomous"
   ],
+  "soft_promotional_phrases": [
+    "buy my book",
+    "buy the book",
+    "coupon code",
+    "promo code",
+    "discount code",
+    "50% off",
+    "paid course",
+    "limited-time offer"
+  ],
   "require_remote_images_only": true
 }

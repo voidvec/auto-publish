@@ -1,11 +1,18 @@
+import crypto from 'node:crypto';
 import path from 'node:path';
 import {
   EXIT_CODES,
   LEDGER_STATES,
+  PLATFORM_LOCK_STATUS,
+  SQLITE_STATES,
   PublishLedger,
+  SqliteStore,
+  buildPlatformDraftUrl,
   loadMarkdownArticle,
   loadPolicyConfig,
+  normalizeSourceKey,
   redactSecrets,
+  sha256,
 } from '@auto-publish/publisher-core';
 import { runCli as runJuejinCli } from '@auto-publish/juejin';
 import { ZHIHU_CONTRACT, ZhihuDraftAdapter } from '@auto-publish/zhihu';
@@ -179,6 +186,8 @@ export async function runPubCli(argv = process.argv.slice(2)) {
         return EXIT_CODES.ERROR;
       }
       const dryRun = !rest.includes('--no-dry-run');
+      const dbPath = getFlagValue(rest, '--db') || undefined;
+      const explicitSourceKey = getFlagValue(rest, '--source-key');
       const overrides = {};
       const canonicalUrl = getFlagValue(rest, '--canonical-url');
       const series = getFlagValue(rest, '--series');
@@ -207,19 +216,117 @@ export async function runPubCli(argv = process.argv.slice(2)) {
         );
         return EXIT_CODES.OK;
       }
-      const writer = new DevtoDraftWriter({ apiKey: process.env.DEVTO_API_KEY });
-      const res = await writer.upsertDraft({
+
+      // Share the same SQLite store, platform lock, idempotency, and lease guard as Studio/MCP
+      const store = new SqliteStore(dbPath);
+      const sourceKey = explicitSourceKey || normalizeSourceKey('cli', markdownPath);
+      const hashPayload = {
+        platform: 'devto',
+        sourceKey,
         title: article.title,
-        bodyMarkdown: body,
+        category: article.category,
         tags: validation.tags,
-        description: article.briefContent,
-        series: article.series,
-        canonicalUrl: article.canonicalUrl,
-        mainImage: article.coverImage,
-        aiDisclosureLevel: article.aiDisclosureLevel,
-      });
-      process.stdout.write(`${JSON.stringify({ ok: true, dryRun: false, ...res, warnings: validation.issues }, null, 2)}\n`);
-      return EXIT_CODES.OK;
+        briefContent: article.briefContent,
+        body,
+      };
+      if (article.canonicalUrl) hashPayload.canonicalUrl = article.canonicalUrl;
+      if (article.series) hashPayload.series = article.series;
+      if (article.aiDisclosureLevel) hashPayload.aiDisclosureLevel = article.aiDisclosureLevel;
+      const contentHash = sha256(JSON.stringify(hashPayload));
+      const jobId = `job_cli_devto_${crypto.randomBytes(4).toString('hex')}`;
+      const batchId = `batch_cli_${Date.now()}`;
+
+      try {
+        const lock = store.getPlatformLock('devto');
+        if (lock.status === PLATFORM_LOCK_STATUS.LOCKED) {
+          process.stderr.write(`${JSON.stringify({ ok: false, exitCode: EXIT_CODES.RECONCILE_REQUIRED, code: lock.reason_code || 'LOCKED', message: lock.reason_message || 'Dev.to 平台已锁定，请先在 Studio WebUI 解锁' }, null, 2)}\n`);
+          return EXIT_CODES.RECONCILE_REQUIRED;
+        }
+        const evalRes = store.evaluateRecord('devto', sourceKey, contentHash, { mode: 'draft' });
+        if (evalRes.action === 'blocked_reconcile') {
+          process.stderr.write(`${JSON.stringify({ ok: false, exitCode: EXIT_CODES.RECONCILE_REQUIRED, code: 'LEDGER_PENDING_RECONCILE', message: evalRes.reason }, null, 2)}\n`);
+          return EXIT_CODES.RECONCILE_REQUIRED;
+        }
+        if (evalRes.action === 'skip_unchanged_draft') {
+          const rec = evalRes.record;
+          process.stdout.write(`${JSON.stringify({ ok: true, dryRun: false, skipped: true, action: 'skip_unchanged_draft', draftId: rec.draft_id, draftUrl: rec.draft_url || buildPlatformDraftUrl('devto', rec.draft_id), warnings: validation.issues }, null, 2)}\n`);
+          return EXIT_CODES.OK;
+        }
+
+        const claim = store.claimPushJob({
+          jobId,
+          batchId,
+          platform: 'devto',
+          sourceKey,
+          previewHash: contentHash,
+          leaseMs: 30_000,
+        });
+        if (!claim.claimed) {
+          const isReconcile = claim.reason === 'PENDING_RECONCILE';
+          const exitCode = isReconcile ? EXIT_CODES.RECONCILE_REQUIRED : EXIT_CODES.ERROR;
+          process.stderr.write(`${JSON.stringify({ ok: false, exitCode, code: claim.reason, message: isReconcile ? '检测到未核验记录或已回收僵尸任务，请先在 Studio WebUI 对账' : '同一文章已有推送任务进行中' }, null, 2)}\n`);
+          return exitCode;
+        }
+
+        const writer = new DevtoDraftWriter({ apiKey: process.env.DEVTO_API_KEY });
+        try {
+          const res = await writer.upsertDraft({
+            title: article.title,
+            bodyMarkdown: body,
+            tags: validation.tags,
+            description: article.briefContent,
+            series: article.series,
+            canonicalUrl: article.canonicalUrl,
+            mainImage: article.coverImage,
+            aiDisclosureLevel: article.aiDisclosureLevel,
+            existingDraftId: evalRes.record?.draft_id || null,
+            onBeforeRequest: () => store.renewJobLease(jobId, 30_000),
+          });
+          store.upsertRecord({
+            platform: 'devto',
+            source_key: sourceKey,
+            source_path: path.resolve(markdownPath),
+            title: article.title,
+            raw_hash: article.rawFingerprint,
+            content_hash: contentHash,
+            state: SQLITE_STATES.DRAFT,
+            draft_id: res.draftId,
+            draft_url: res.draftUrl,
+            last_error: null,
+          });
+          store.updateJob(jobId, { stage: 'DONE', exit_code: EXIT_CODES.OK, draft_url: res.draftUrl, finished_at: new Date().toISOString() });
+          store.appendAuditLog({ jobId, platform: 'devto', stage: 'DONE', exitCode: EXIT_CODES.OK, message: `[cli] 草稿已写入 ${res.draftUrl}` });
+          process.stdout.write(`${JSON.stringify({ ok: true, dryRun: false, sourceKey, ...res, warnings: validation.issues }, null, 2)}\n`);
+          return EXIT_CODES.OK;
+        } catch (pushErr) {
+          const exitCode = typeof pushErr?.exitCode === 'number' ? pushErr.exitCode : EXIT_CODES.ERROR;
+          if (exitCode === EXIT_CODES.AUTH_FAILED) {
+            store.lockPlatform('devto', { reasonCode: pushErr.code || 'DEVTO_AUTH_FAILED', reasonMessage: pushErr.message });
+          }
+          if (exitCode === EXIT_CODES.RECONCILE_REQUIRED) {
+            store.upsertRecord({
+              platform: 'devto',
+              source_key: sourceKey,
+              source_path: path.resolve(markdownPath),
+              title: article.title,
+              state: SQLITE_STATES.PENDING_RECONCILE,
+              draft_id: evalRes.record?.draft_id || null,
+              draft_url: evalRes.record?.draft_url || buildPlatformDraftUrl('devto', null),
+              last_error: pushErr.message,
+            });
+          }
+          store.updateJob(jobId, {
+            stage: exitCode === EXIT_CODES.RECONCILE_REQUIRED ? 'PENDING_RECONCILE' : 'FAILED',
+            exit_code: exitCode,
+            error_code: pushErr.code || 'ERROR',
+            error_message: redactSecrets(pushErr.message || String(pushErr)),
+            finished_at: new Date().toISOString(),
+          });
+          throw pushErr;
+        }
+      } finally {
+        store.close();
+      }
     }
 
     process.stderr.write(`${JSON.stringify({ ok: false, exitCode: EXIT_CODES.ERROR, message: `未知平台: ${platform}（支持: ${PLATFORMS.join(', ')}）` }, null, 2)}\n`);
