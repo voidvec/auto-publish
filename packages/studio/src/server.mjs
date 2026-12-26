@@ -234,6 +234,25 @@ export function createStudioServer(options = {}) {
           return;
         }
 
+        if (method === 'POST' && url.pathname === '/api/records/unbind') {
+          const body = await readJsonBody(req);
+          const updated = service.unbindRemoteDraft({
+            platform: body.platform,
+            sourceKey: body.sourceKey,
+          });
+          sendJson(res, 200, { ok: true, record: updated });
+          return;
+        }
+
+        if (method === 'POST' && url.pathname === '/api/devto/reconcile') {
+          const body = await readJsonBody(req);
+          const result = await service.reconcileDevtoDraft({
+            sourceKey: body.sourceKey,
+          });
+          sendJson(res, 200, { ok: true, result });
+          return;
+        }
+
         if (method === 'GET' && url.pathname === '/api/audit') {
           const logs = service.listAuditLogs({
             jobId: url.searchParams.get('jobId') || null,

@@ -147,6 +147,7 @@
             <option value="zhihu">知乎</option>
             <option value="csdn">CSDN</option>
             <option value="wechat">公众号</option>
+            <option value="devto">Dev.to</option>
           </select>
           <button class="btn sm" onclick="loadRecords()">刷新</button>
         </div>
@@ -176,6 +177,7 @@
             <option value="zhihu">知乎</option>
             <option value="csdn">CSDN</option>
             <option value="wechat">公众号</option>
+            <option value="devto">Dev.to</option>
           </select>
           <button class="btn sm" onclick="loadAuditLogs()">刷新</button>
         </div>
@@ -262,6 +264,17 @@
           </div>
           <div class="field"><label>CSDN 默认专栏名</label><input id="set-csdn-col" placeholder="现代 C++20 / Drogon 后端实战" /></div>
           <div class="field"><label>公众号外部工具命令</label><input id="set-wx-cmd" /></div>
+          <div class="field"><label>Dev.to 默认系列名 (Series)</label><input id="set-devto-series" placeholder="Modern C++20 Backend" /></div>
+          <div class="field"><label>Dev.to 默认标签（最多4个，小写字母数字）</label><input id="set-devto-tags" placeholder="cpp,backend,opensource" /></div>
+          <div class="field">
+            <label>Dev.to 默认 AI 披露级别</label>
+            <select id="set-devto-ai">
+              <option value="">不传（留空）</option>
+              <option value="no_ai">no_ai（纯人工）</option>
+              <option value="some_ai">some_ai（AI 辅助）</option>
+              <option value="fully_autonomous">fully_autonomous（全自动生成）</option>
+            </select>
+          </div>
         </div>
         <div class="row" style="margin-top:10px;">
           <label class="row" style="cursor:pointer;"><input type="checkbox" id="set-csdn-strip" /> CSDN 默认剥离顶部 <code>&lt;!-- --&gt;</code> 审校注释</label>
@@ -290,7 +303,7 @@
   </div>
 
 <script>
-const PLATFORM_LABELS = { juejin: '稀土掘金', zhihu: '知乎', csdn: 'CSDN', wechat: '微信公众号' };
+const PLATFORM_LABELS = { juejin: '稀土掘金', zhihu: '知乎', csdn: 'CSDN', wechat: '微信公众号', devto: 'Dev.to' };
 const state = {
   articles: [],
   platformsInfo: {},
@@ -406,6 +419,9 @@ function collectOverrides() {
   const category = document.getElementById('ov-category')?.value?.trim() || '';
   const tags = document.getElementById('ov-tags')?.value?.trim() || '';
   const brief = document.getElementById('ov-brief')?.value?.trim() || '';
+  const canonicalUrl = document.getElementById('ov-canonical')?.value?.trim() || '';
+  const series = document.getElementById('ov-series')?.value?.trim() || '';
+  const aiDisclosureLevel = document.getElementById('ov-devto-ai')?.value || '';
   const defaultTags = (parsed.tags || []).join(',');
   const out = {};
   for (const p of state.selectedPlatforms) {
@@ -414,6 +430,11 @@ function collectOverrides() {
     if (category && category !== (parsed.category || '')) out[p].category = category;
     if (tags && tags !== defaultTags) out[p].tags = tags;
     if (brief && brief !== (parsed.briefContent || '')) out[p].brief = brief;
+    if (p === 'devto') {
+      if (canonicalUrl && canonicalUrl !== (parsed.canonicalUrl || '')) out[p].canonicalUrl = canonicalUrl;
+      if (series && series !== (parsed.series || '')) out[p].series = series;
+      if (aiDisclosureLevel) out[p].aiDisclosureLevel = aiDisclosureLevel;
+    }
   }
   return out;
 }
@@ -450,8 +471,9 @@ function renderWorkbench() {
   const d = state.detail;
   if (!d) return;
   const juejinOv = d.overridesByPlatform?.juejin || {};
+  const devtoOv = d.overridesByPlatform?.devto || {};
   const initTags = Array.isArray(juejinOv.tags) ? juejinOv.tags.join(',') : (juejinOv.tags || (d.parsed.tags || []).join(','));
-  const platformsHtml = ['juejin', 'zhihu', 'csdn', 'wechat'].map((p) => {
+  const platformsHtml = ['juejin', 'zhihu', 'csdn', 'wechat', 'devto'].map((p) => {
     const info = state.platformsInfo[p] || {};
     const locked = info.lock?.status === 'LOCKED';
     const dotCls = locked ? 'err' : info.healthy ? 'ok' : 'warn';
@@ -479,8 +501,19 @@ function renderWorkbench() {
       <div class="override-grid">
         <div class="field"><label>标题</label><input id="ov-title" value="${esc(juejinOv.title || d.parsed.title || '')}" /></div>
         <div class="field"><label>分类（掘金必填）</label><input id="ov-category" value="${esc(juejinOv.category || d.parsed.category || '')}" /></div>
-        <div class="field"><label>标签（逗号分隔，掘金最多3个）</label><input id="ov-tags" value="${esc(initTags)}" /></div>
-        <div class="field"><label>摘要（掘金上限100字）</label><input id="ov-brief" value="${esc(juejinOv.brief || d.parsed.briefContent || '')}" /></div>
+        <div class="field"><label>标签（逗号分隔，掘金最多3个 / Dev.to最多4个）</label><input id="ov-tags" value="${esc(initTags)}" /></div>
+        <div class="field"><label>摘要（掘金100字 / Dev.to 160字符）</label><input id="ov-brief" value="${esc(juejinOv.brief || d.parsed.briefContent || '')}" /></div>
+        <div class="field"><label>Canonical URL（Dev.to 可选，建议先上 Hexo 博客）</label><input id="ov-canonical" value="${esc(devtoOv.canonicalUrl || d.parsed.canonicalUrl || '')}" placeholder="https://blog.c0ding.cc/..." /></div>
+        <div class="field"><label>Series（Dev.to 系列名，可选）</label><input id="ov-series" value="${esc(devtoOv.series || d.parsed.series || '')}" /></div>
+        <div class="field">
+          <label>AI 披露级别（Dev.to 可选）</label>
+          <select id="ov-devto-ai">
+            <option value="">沿用默认设置</option>
+            <option value="no_ai" ${(devtoOv.aiDisclosureLevel || d.parsed.aiDisclosureLevel) === 'no_ai' ? 'selected' : ''}>no_ai（纯人工）</option>
+            <option value="some_ai" ${(devtoOv.aiDisclosureLevel || d.parsed.aiDisclosureLevel) === 'some_ai' ? 'selected' : ''}>some_ai（AI 辅助）</option>
+            <option value="fully_autonomous" ${(devtoOv.aiDisclosureLevel || d.parsed.aiDisclosureLevel) === 'fully_autonomous' ? 'selected' : ''}>fully_autonomous（全自动）</option>
+          </select>
+        </div>
       </div>
     </details>
 
@@ -645,8 +678,12 @@ async function loadRecords() {
     const cls = r.state === 'DRAFT' || r.state === 'PUBLISHED' ? 'ok' : r.state === 'PENDING_RECONCILE' ? 'warn' : 'err';
     const openBtn = renderPlatformLinkBtn(r.draft_url, '打开草稿箱编辑', true);
     const reconcileBtns = r.state === 'PENDING_RECONCILE'
-      ? `<button class="btn sm" onclick="doReconcile('${esc(r.platform)}','${esc(r.source_key)}','draft')">已生成(标草稿)</button>
+      ? `${r.platform === 'devto' ? `<button class="btn sm" onclick="doDevtoScanReconcile('${esc(r.source_key)}')">一键分页对账</button>` : ''}
+         <button class="btn sm" onclick="doReconcile('${esc(r.platform)}','${esc(r.source_key)}','draft')">已生成(标草稿)</button>
          <button class="btn sm" onclick="doReconcile('${esc(r.platform)}','${esc(r.source_key)}','reset')">未生成(解锁)</button>`
+      : '';
+    const unbindBtn = r.draft_id
+      ? `<button class="btn sm danger" onclick="doUnbind('${esc(r.platform)}','${esc(r.source_key)}')">解绑草稿ID</button>`
       : '';
     return `
       <tr>
@@ -655,17 +692,53 @@ async function loadRecords() {
         <td>${esc(PLATFORM_LABELS[r.platform] || r.platform)}</td>
         <td><span class="pill ${cls}">${esc(r.state)}</span></td>
         <td class="muted">${esc(r.draft_id || '-')}</td>
-        <td class="row">${openBtn}${reconcileBtns}</td>
+        <td class="row">${openBtn}${reconcileBtns}${unbindBtn}</td>
       </tr>`;
   }).join('');
 }
 
-async function doReconcile(platform, sourceKey, resolution) {
+async function doReconcile(platform, sourceKey, resolution, remoteId = null, draftUrl = null) {
   await api('/api/records/reconcile', {
     method: 'POST',
-    body: JSON.stringify({ platform, sourceKey, resolution }),
+    body: JSON.stringify({ platform, sourceKey, resolution, remoteId, draftUrl }),
   });
   await loadRecords();
+}
+
+async function doUnbind(platform, sourceKey) {
+  if (!confirm('确认人工解绑远端草稿 ID？解绑后下次推送将创建全新草稿。')) return;
+  await api('/api/records/unbind', {
+    method: 'POST',
+    body: JSON.stringify({ platform, sourceKey }),
+  });
+  await loadRecords();
+}
+
+async function doDevtoScanReconcile(sourceKey) {
+  try {
+    const res = await api('/api/devto/reconcile', {
+      method: 'POST',
+      body: JSON.stringify({ sourceKey }),
+    });
+    const r = res.result || {};
+    if (r.status === 'exact_match' || r.status === 'matched_by_id') {
+      if (confirm(`找到唯一远端文章 ID=${r.item.draftId}（${r.item.title}），是否绑定为当前草稿？`)) {
+        await doReconcile('devto', sourceKey, r.item.published ? 'published' : 'draft', r.item.draftId, r.item.draftUrl);
+      }
+    } else if (r.status === 'multiple_candidates') {
+      const list = (r.candidates || []).map((c) => `ID=${c.draftId} | ${c.title} | ${c.published ? '已发布' : '草稿'}`).join('\n');
+      const chosen = prompt(`发现多个候选文章，请输入要绑定的 draftId（留空取消）：\n${list}`);
+      if (chosen && chosen.trim()) {
+        await doReconcile('devto', sourceKey, 'draft', chosen.trim(), null);
+      }
+    } else if (r.status === 'remote_not_found') {
+      alert(`原绑定 ID=${r.existingDraftId} 在远端未找到（可能已被手动删除），请点击「解绑草稿ID」后重建。`);
+    } else {
+      alert(`已扫描 ${r.scannedCount || 0} 篇远端文章，未找到匹配草稿。可点击「未生成(解锁)」重新推送。`);
+    }
+  } catch (e) {
+    alert(`Dev.to 分页对账失败：${e.message}`);
+  }
 }
 
 async function loadSettings() {
@@ -696,6 +769,9 @@ async function loadSettings() {
   document.getElementById('set-csdn-strip').checked = s.defaults.csdn.stripLeadingComments !== false;
   document.getElementById('set-csdn-toc').checked = Boolean(s.defaults.csdn.enableTocDefault);
   document.getElementById('set-wx-cmd').value = s.defaults.wechat.command || '';
+  document.getElementById('set-devto-series').value = s.defaults.devto?.defaultSeries || '';
+  document.getElementById('set-devto-tags').value = (s.defaults.devto?.defaultTags || []).join(',');
+  document.getElementById('set-devto-ai').value = s.defaults.devto?.defaultAiDisclosure || '';
 
   document.getElementById('set-to-probe').value = s.timeouts.probeMs;
   document.getElementById('set-to-juejin').value = s.timeouts.juejinWriteMs;
@@ -706,6 +782,7 @@ async function loadSettings() {
   document.getElementById('set-creds-status').innerHTML = `
     <span class="pill ${cs.juejin?.configured ? 'ok' : 'warn'}">JUEJIN_COOKIE：${cs.juejin?.configured ? `已配置 (${esc(cs.juejin.preview)})` : '未配置（请写进 .env）'}</span>
     <span class="pill ${cs.wechatsync?.configured ? 'ok' : 'warn'}">WECHATSYNC_TOKEN：${cs.wechatsync?.configured ? `已配置 (${esc(cs.wechatsync.preview)})` : '未配置（请写进 .env）'}</span>
+    <span class="pill ${cs.devto?.configured ? 'ok' : 'warn'}">DEVTO_API_KEY：${cs.devto?.configured ? `已配置 (${esc(cs.devto.preview)})` : '未配置（请写进 .env）'}</span>
   `;
 }
 
@@ -841,6 +918,11 @@ async function saveSettings() {
       },
       wechat: {
         command: document.getElementById('set-wx-cmd').value.trim(),
+      },
+      devto: {
+        defaultSeries: document.getElementById('set-devto-series').value.trim(),
+        defaultTags: splitCsv(document.getElementById('set-devto-tags').value),
+        defaultAiDisclosure: document.getElementById('set-devto-ai').value,
       },
     },
     timeouts: {

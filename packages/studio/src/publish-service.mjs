@@ -33,19 +33,26 @@ import { ZhihuDraftAdapter, findDisallowedZhihuLinks } from '@auto-publish/zhihu
 import { CsdnDraftAdapter, prepareCsdnMarkdown } from '@auto-publish/csdn';
 import { runWechatAdapter } from '@auto-publish/wechat-adapter';
 import {
+  DevtoDraftWriter,
+  validateDevtoArticle,
+  prepareDevtoBody,
+  normalizeDevtoTags,
+} from '../../devto/src/index.mjs';
+import {
   loadSourcesConfig,
   scanSourceArticles,
   resolveArticleBySourceKey,
   inferRecommendedPlatforms,
 } from './sources.mjs';
 
-const SUPPORTED_PLATFORMS = ['juejin', 'zhihu', 'csdn', 'wechat'];
+const SUPPORTED_PLATFORMS = ['juejin', 'zhihu', 'csdn', 'wechat', 'devto'];
 const JUEJIN_PROBE_URL = 'https://api.juejin.cn/user_api/v1/user/get';
 const ALLOWED_BROWSER_HOSTS = [
   'juejin.cn',
   'zhihu.com',
   'csdn.net',
   'mp.weixin.qq.com',
+  'dev.to',
 ];
 
 function validateAllowedBrowserUrl(rawUrl) {
@@ -87,6 +94,11 @@ const DEFAULT_PLATFORM_DEFAULTS = Object.freeze({
   },
   wechat: {
     command: 'baoyu-post-to-wechat',
+  },
+  devto: {
+    defaultSeries: '',
+    defaultTags: [],
+    defaultAiDisclosure: '',
   },
 });
 
@@ -183,6 +195,7 @@ export class PublishService {
     this.wechatsyncExecImpl = options.wechatsyncExecImpl || undefined;
     this.browserSpawnImpl = options.browserSpawnImpl || spawn;
     this.juejinWriterFactory = options.juejinWriterFactory || null;
+    this.devtoWriterFactory = options.devtoWriterFactory || null;
     this.logger =
       typeof options.logger === 'function'
         ? options.logger
@@ -227,6 +240,7 @@ export class PublishService {
       zhihu: { ...DEFAULT_PLATFORM_DEFAULTS.zhihu, ...(savedDefaults.zhihu || {}) },
       csdn: { ...DEFAULT_PLATFORM_DEFAULTS.csdn, ...(savedDefaults.csdn || {}) },
       wechat: { ...DEFAULT_PLATFORM_DEFAULTS.wechat, ...(savedDefaults.wechat || {}) },
+      devto: { ...DEFAULT_PLATFORM_DEFAULTS.devto, ...(savedDefaults.devto || {}) },
     };
 
     const timeouts = { ...DEFAULT_TIMEOUTS, ...(saved.timeouts || {}) };
@@ -238,6 +252,7 @@ export class PublishService {
     });
     const wechatTokenInfo = resolveWechatsyncToken();
     const wechatToken = wechatTokenInfo.token;
+    const devtoApiKey = String(process.env.DEVTO_API_KEY || '').trim();
 
     return {
       configPath,
@@ -255,6 +270,11 @@ export class PublishService {
           configured: Boolean(wechatToken),
           preview: maskPreview(wechatToken),
           source: wechatTokenInfo.source,
+        },
+        devto: {
+          configured: Boolean(devtoApiKey),
+          preview: maskPreview(devtoApiKey),
+          source: devtoApiKey ? 'env' : 'none',
         },
       },
     };
@@ -293,6 +313,7 @@ export class PublishService {
         zhihu: { ...DEFAULT_PLATFORM_DEFAULTS.zhihu, ...(prev.zhihu || {}), ...(patch.defaults.zhihu || {}) },
         csdn: { ...DEFAULT_PLATFORM_DEFAULTS.csdn, ...(prev.csdn || {}), ...(patch.defaults.csdn || {}) },
         wechat: { ...DEFAULT_PLATFORM_DEFAULTS.wechat, ...(prev.wechat || {}), ...(patch.defaults.wechat || {}) },
+        devto: { ...DEFAULT_PLATFORM_DEFAULTS.devto, ...(prev.devto || {}), ...(patch.defaults.devto || {}) },
       };
       this.store.setSetting('defaults', next);
     }
@@ -480,6 +501,9 @@ export class PublishService {
         tags: displayTags,
         briefContent: article.briefContent,
         coverImage: article.coverImage,
+        canonicalUrl: article.canonicalUrl || '',
+        series: article.series || '',
+        aiDisclosureLevel: article.aiDisclosureLevel || '',
         metadataSource: article.metadataSource,
         rawFingerprint: article.rawFingerprint,
         bodyLength: article.body.length,
@@ -579,6 +603,52 @@ export class PublishService {
       };
     }
 
+    if (platform === 'devto') {
+      const apiKey = String(process.env.DEVTO_API_KEY || '').trim();
+      if (!apiKey && !this.devtoWriterFactory) {
+        return {
+          platform,
+          healthy: false,
+          lock,
+          detail: '未检测到 DEVTO_API_KEY（请配置到 .env）',
+          checkedAt,
+        };
+      }
+      if (liveNetwork) {
+        try {
+          const writer = this.devtoWriterFactory
+            ? this.devtoWriterFactory()
+            : new DevtoDraftWriter({
+                apiKey,
+                fetchImpl: this.fetchImpl,
+                probeTimeoutMs: settings.timeouts.probeMs,
+              });
+          await writer.probeUser();
+        } catch (err) {
+          return {
+            platform,
+            healthy: false,
+            lock,
+            detail: redactSecrets(err.message),
+            diagnosis: diagnosePublishError(err, {
+              platform,
+              useIsolatedChrome: settings.paths.useIsolatedChrome,
+              chromeExecutablePath: settings.paths.chromeExecutablePath,
+              chromeProfileDir: settings.paths.chromeProfileDir,
+            }),
+            checkedAt,
+          };
+        }
+      }
+      return {
+        platform,
+        healthy: lock.status !== PLATFORM_LOCK_STATUS.LOCKED,
+        lock,
+        detail: lock.status === PLATFORM_LOCK_STATUS.LOCKED ? lock.reason_message : 'DEVTO_API_KEY 已就绪（官方 API 草稿箱）',
+        checkedAt,
+      };
+    }
+
     return {
       platform,
       healthy: true,
@@ -602,7 +672,9 @@ export class PublishService {
     if (!SUPPORTED_PLATFORMS.includes(platform)) {
       throw new PublishCoreError(`不支持的平台：${platform}`, { exitCode: EXIT_CODES.ERROR });
     }
-    const probe = await this.probePlatformHealth(platform, { liveNetwork: platform === 'juejin' });
+    const probe = await this.probePlatformHealth(platform, {
+      liveNetwork: platform === 'juejin' || platform === 'devto',
+    });
     if (!probe.healthy && probe.lock.status !== PLATFORM_LOCK_STATUS.LOCKED) {
       return { ok: false, platform, probe };
     }
@@ -680,6 +752,20 @@ export class PublishService {
       }
     }
 
+    let rawTags = finalTags;
+    if (platform === 'devto') {
+      rawTags =
+        finalTags.length > 0
+          ? finalTags
+          : Array.isArray(settings.defaults.devto.defaultTags)
+            ? settings.defaults.devto.defaultTags
+            : [];
+      const tagRes = normalizeDevtoTags(rawTags, policyCfg, {
+        isFromFrontmatter: article.metadataSource === 'frontmatter',
+      });
+      finalTags = tagRes.tags;
+    }
+
     const enableToc =
       mergedOverrides.enableToc !== undefined
         ? Boolean(mergedOverrides.enableToc)
@@ -691,7 +777,20 @@ export class PublishService {
             stripLeadingComments: settings.defaults.csdn.stripLeadingComments !== false,
             enableToc,
           })
-        : article.body;
+        : platform === 'devto'
+          ? prepareDevtoBody(article.body)
+          : article.body;
+
+    const canonicalUrl = String(mergedOverrides.canonicalUrl ?? article.canonicalUrl ?? '').trim();
+    const series = String(
+      mergedOverrides.series ?? article.series ?? (platform === 'devto' ? settings.defaults.devto.defaultSeries : '') ?? ''
+    ).trim();
+    const aiDisclosureLevel = String(
+      mergedOverrides.aiDisclosureLevel ??
+        article.aiDisclosureLevel ??
+        (platform === 'devto' ? settings.defaults.devto.defaultAiDisclosure : '') ??
+        ''
+    ).trim();
 
     const compiled = {
       platform,
@@ -700,8 +799,12 @@ export class PublishService {
       title: article.title,
       category: finalCategory,
       tags: finalTags,
+      rawTags,
       briefContent: article.briefContent,
       coverImage: article.coverImage,
+      canonicalUrl,
+      series,
+      aiDisclosureLevel,
       body,
       images: article.images,
       rawFingerprint: article.rawFingerprint,
@@ -711,17 +814,19 @@ export class PublishService {
       aiDisclosure: mergedOverrides.aiDisclosure || settings.defaults.zhihu.defaultAiDisclosure || 'none',
     };
 
-    const previewHash = sha256(
-      JSON.stringify({
-        platform,
-        sourceKey,
-        title: compiled.title,
-        category: compiled.category,
-        tags: compiled.tags,
-        briefContent: compiled.briefContent,
-        body: compiled.body,
-      })
-    );
+    const hashPayload = {
+      platform,
+      sourceKey,
+      title: compiled.title,
+      category: compiled.category,
+      tags: compiled.tags,
+      briefContent: compiled.briefContent,
+      body: compiled.body,
+    };
+    if (compiled.canonicalUrl) hashPayload.canonicalUrl = compiled.canonicalUrl;
+    if (compiled.series) hashPayload.series = compiled.series;
+    if (compiled.aiDisclosureLevel) hashPayload.aiDisclosureLevel = compiled.aiDisclosureLevel;
+    const previewHash = sha256(JSON.stringify(hashPayload));
 
     return { compiled, policyCfg, previewHash, settings };
   }
@@ -790,6 +895,21 @@ export class PublishService {
         issues.push(...runProseComplianceChecks(compiled.body, policyCfg));
       } else if (platform === 'csdn') {
         issues.push(...runProseComplianceChecks(compiled.body, policyCfg));
+      } else if (platform === 'devto') {
+        const devtoPolicy = await validateDevtoArticle(
+          {
+            ...compiled,
+            tags: compiled.rawTags ?? compiled.tags,
+            hasFrontmatter: compiled.metadataSource === 'frontmatter',
+          },
+          policyCfg,
+          {
+            probeCanonical: true,
+            fetchImpl: this.fetchImpl,
+            probeTimeoutMs: settings.timeouts.probeMs,
+          }
+        );
+        issues.push(...devtoPolicy.issues);
       }
 
       const errors = issues.filter((i) => i.level === 'ERROR');
@@ -833,6 +953,9 @@ export class PublishService {
           category: compiled.category,
           tags: compiled.tags,
           briefContent: compiled.briefContent,
+          canonicalUrl: compiled.canonicalUrl || '',
+          series: compiled.series || '',
+          aiDisclosureLevel: compiled.aiDisclosureLevel || '',
           metadataSource: compiled.metadataSource,
           bodyLength: compiled.body.length,
         },
@@ -970,7 +1093,30 @@ export class PublishService {
         overrides
       );
 
-      this.store.updateJob(job.job_id, { stage: 'PUSHING' });
+      if (!dryRun) {
+        const claim = this.store.claimPushJob({
+          jobId: job.job_id,
+          batchId: job.batch_id,
+          platform: job.platform,
+          sourceKey: job.source_key,
+          previewHash: job.preview_hash,
+          leaseMs: 30_000,
+        });
+        if (!claim.claimed) {
+          if (claim.reason === 'PENDING_RECONCILE') {
+            throw new ReconcileRequiredError(
+              '该文章存在未核验的异常记录（或刚回收过期僵尸任务），禁止自动重推，请先在 WebUI 对账。',
+              { code: 'LEDGER_PENDING_RECONCILE' }
+            );
+          }
+          throw new PublishCoreError('同一篇文章在同一平台已有推送任务正在执行，已拒绝重复提交。', {
+            code: 'JOB_ALREADY_RUNNING',
+            exitCode: EXIT_CODES.ERROR,
+          });
+        }
+      } else {
+        this.store.updateJob(job.job_id, { stage: 'PUSHING' });
+      }
       this.logger(
         `[${new Date().toISOString()}][studio][${job.platform}][PUSHING] source=${job.source_key} dryRun=${dryRun}`
       );
@@ -1044,6 +1190,35 @@ export class PublishService {
       } else if (job.platform === 'wechat') {
         await runWechatAdapter({ markdownPath: sourcePath, dryRun: true });
         draftUrl = buildPlatformDraftUrl('wechat', null);
+      } else if (job.platform === 'devto') {
+        if (dryRun) {
+          draftUrl = buildPlatformDraftUrl('devto', draftId);
+        } else {
+          const writer = this.devtoWriterFactory
+            ? this.devtoWriterFactory()
+            : new DevtoDraftWriter({
+                apiKey: process.env.DEVTO_API_KEY,
+                fetchImpl: this.fetchImpl,
+                probeTimeoutMs: settings.timeouts.probeMs,
+                writeTimeoutMs: settings.timeouts.juejinWriteMs,
+              });
+          const tx = await writer.upsertDraft({
+            title: compiled.title,
+            bodyMarkdown: compiled.body,
+            tags: compiled.tags,
+            description: compiled.briefContent,
+            series: compiled.series,
+            canonicalUrl: compiled.canonicalUrl,
+            mainImage: compiled.coverImage,
+            aiDisclosureLevel: compiled.aiDisclosureLevel,
+            existingDraftId: draftId,
+            allowUpdatePublished: Boolean(overrides?.allowUpdatePublished),
+            signal,
+            onBeforeRequest: () => this.store.renewJobLease(job.job_id, 30_000),
+          });
+          draftId = tx.draftId;
+          draftUrl = tx.draftUrl || buildPlatformDraftUrl('devto', draftId);
+        }
       }
 
       if (!dryRun) {
@@ -1107,6 +1282,7 @@ export class PublishService {
           source_path: sourcePath,
           title: previewItem.metadata?.title || '',
           state: SQLITE_STATES.PENDING_RECONCILE,
+          draft_id: previewItem.existingRecord?.draft_id || null,
           draft_url: previewItem.existingRecord?.draft_url || buildPlatformDraftUrl(job.platform, null),
           last_error: diag.detail,
         });
@@ -1165,6 +1341,50 @@ export class PublishService {
       message: `人工核验 ${sourceKey} -> ${resolution}`,
     });
     return updated;
+  }
+
+  unbindRemoteDraft({ platform, sourceKey }) {
+    const updated = this.store.unbindRemoteDraft(platform, sourceKey);
+    this.store.appendAuditLog({
+      platform,
+      stage: 'UNBIND',
+      exitCode: EXIT_CODES.OK,
+      message: `人工解绑远端草稿 ID：${sourceKey}`,
+    });
+    return updated;
+  }
+
+  async reconcileDevtoDraft({ sourceKey }) {
+    const settings = await this.getSettings();
+    const { sources } = await this.getSources();
+    const resolved = await resolveArticleBySourceKey(sources, sourceKey);
+    const existing = this.store.getRecord('devto', sourceKey);
+    let title = existing?.title || '';
+    let canonicalUrl = '';
+    if (resolved) {
+      const { compiled } = await this.compileForPlatform('devto', resolved.sourcePath, sourceKey);
+      title = compiled.title || title;
+      canonicalUrl = compiled.canonicalUrl || '';
+    }
+    const writer = this.devtoWriterFactory
+      ? this.devtoWriterFactory()
+      : new DevtoDraftWriter({
+          apiKey: process.env.DEVTO_API_KEY,
+          fetchImpl: this.fetchImpl,
+          probeTimeoutMs: settings.timeouts.probeMs,
+        });
+    const res = await writer.reconcileDraft({
+      existingDraftId: existing?.draft_id || null,
+      canonicalUrl,
+      title,
+    });
+    this.store.appendAuditLog({
+      platform: 'devto',
+      stage: 'RECONCILE_SCAN',
+      exitCode: EXIT_CODES.OK,
+      message: `Dev.to 分页对账 ${sourceKey} -> ${res.status}`,
+    });
+    return res;
   }
 
   listAuditLogs(filter = {}) {

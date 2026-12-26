@@ -86,11 +86,14 @@ CREATE TABLE IF NOT EXISTS publish_jobs (
   error_code TEXT,
   error_message TEXT,
   diagnosis_json TEXT,
+  owner_pid TEXT,
+  lease_expires_at TEXT,
   started_at TEXT NOT NULL,
   finished_at TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_publish_jobs_batch ON publish_jobs(batch_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_active_push_job ON publish_jobs(platform, source_key) WHERE stage = 'PUSHING';
 
 CREATE TABLE IF NOT EXISTS audit_logs (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -132,6 +135,20 @@ export class SqliteStore {
     this.db.exec('PRAGMA busy_timeout = 5000;');
     this.db.exec('PRAGMA foreign_keys = ON;');
     this.db.exec(SCHEMA_SQL);
+    this.migrateLegacySchema();
+  }
+
+  migrateLegacySchema() {
+    const cols = new Set(this.db.prepare('PRAGMA table_info(publish_jobs)').all().map((c) => c.name));
+    if (!cols.has('owner_pid')) {
+      this.db.exec('ALTER TABLE publish_jobs ADD COLUMN owner_pid TEXT');
+    }
+    if (!cols.has('lease_expires_at')) {
+      this.db.exec('ALTER TABLE publish_jobs ADD COLUMN lease_expires_at TEXT');
+    }
+    this.db.exec(
+      "CREATE UNIQUE INDEX IF NOT EXISTS idx_active_push_job ON publish_jobs(platform, source_key) WHERE stage = 'PUSHING'"
+    );
   }
 
   close() {
@@ -319,6 +336,29 @@ export class SqliteStore {
     });
   }
 
+  /**
+   * Human-only explicit unbind of remote draft_id (e.g. when remote draft was deleted 404).
+   */
+  unbindRemoteDraft(platform, sourceKey) {
+    const record = this.getRecord(platform, sourceKey);
+    if (!record) {
+      throw new PublishCoreError(`未找到记录：${platform} / ${sourceKey}`, {
+        code: 'LEDGER_NOT_FOUND',
+        exitCode: EXIT_CODES.ERROR,
+      });
+    }
+    const now = new Date().toISOString();
+    return this.upsertRecord({
+      platform,
+      source_key: sourceKey,
+      state: SQLITE_STATES.FAILED,
+      draft_id: null,
+      draft_url: null,
+      last_error: '已人工解绑远端草稿 ID，可重新创建草稿',
+      reconciled_at: now,
+    });
+  }
+
   getOverrides(platform, sourceKey) {
     const row = this.db
       .prepare('SELECT overrides_json FROM article_overrides WHERE platform = ? AND source_key = ?')
@@ -414,6 +454,105 @@ export class SqliteStore {
 
   getJob(jobId) {
     return this.db.prepare('SELECT * FROM publish_jobs WHERE job_id = ?').get(jobId) || null;
+  }
+
+  /**
+   * Atomically reclaim expired PUSHING zombies (committing PENDING_RECONCILE first!),
+   * reject if record is PENDING_RECONCILE or an active PUSHING job holds a valid lease,
+   * or atomically claim the PUSHING slot inside BEGIN IMMEDIATE.
+   */
+  claimPushJob({ jobId, batchId, platform, sourceKey, previewHash = null, leaseMs = 30_000, nowMs = Date.now() }) {
+    const nowIso = new Date(nowMs).toISOString();
+    const leaseIso = new Date(nowMs + leaseMs).toISOString();
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      // 1. Reclaim expired zombie PUSHING jobs for (platform, sourceKey)
+      const expired = this.db
+        .prepare(
+          `SELECT job_id FROM publish_jobs
+           WHERE platform = ? AND source_key = ? AND stage = 'PUSHING'
+             AND lease_expires_at IS NOT NULL AND lease_expires_at < ?`
+        )
+        .all(platform, sourceKey, nowIso);
+
+      if (expired.length > 0) {
+        for (const z of expired) {
+          this.db
+            .prepare(
+              `UPDATE publish_jobs SET stage = 'PENDING_RECONCILE', exit_code = 5,
+                error_code = 'JOB_LEASE_EXPIRED',
+                error_message = '上次推送进程异常中断，已转入 PENDING_RECONCILE 禁止自动重推',
+                finished_at = ?
+               WHERE job_id = ?`
+            )
+            .run(nowIso, z.job_id);
+        }
+        const existingRec = this.getRecord(platform, sourceKey);
+        this.upsertRecord({
+          platform,
+          source_key: sourceKey,
+          source_path: existingRec?.source_path || '',
+          title: existingRec?.title || '',
+          state: SQLITE_STATES.PENDING_RECONCILE,
+          last_error: '检测到上次推送租约过期（进程异常中断），已转 PENDING_RECONCILE',
+        });
+      }
+
+      // 2. If record is PENDING_RECONCILE (including freshly reclaimed!), COMMIT first then reject!
+      const currentRec = this.getRecord(platform, sourceKey);
+      if (currentRec && currentRec.state === SQLITE_STATES.PENDING_RECONCILE) {
+        this.db.exec('COMMIT');
+        return {
+          claimed: false,
+          reason: 'PENDING_RECONCILE',
+          reclaimedCount: expired.length,
+          record: currentRec,
+        };
+      }
+
+      // 3. Reject if an unexpired PUSHING job is already active
+      const active = this.db
+        .prepare(
+          `SELECT * FROM publish_jobs
+           WHERE platform = ? AND source_key = ? AND stage = 'PUSHING' LIMIT 1`
+        )
+        .get(platform, sourceKey);
+      if (active) {
+        this.db.exec('COMMIT');
+        return { claimed: false, reason: 'JOB_ALREADY_RUNNING', activeJob: active };
+      }
+
+      // 4. Atomically claim the PUSHING slot (insert or upgrade queued job)
+      const existingJob = this.getJob(jobId);
+      if (existingJob) {
+        this.db
+          .prepare(
+            `UPDATE publish_jobs SET stage = 'PUSHING', owner_pid = ?, lease_expires_at = ?, preview_hash = COALESCE(?, preview_hash)
+             WHERE job_id = ?`
+          )
+          .run(String(process.pid), leaseIso, previewHash, jobId);
+      } else {
+        this.db
+          .prepare(
+            `INSERT INTO publish_jobs (job_id, batch_id, platform, source_key, stage, preview_hash, owner_pid, lease_expires_at, started_at)
+             VALUES (?, ?, ?, ?, 'PUSHING', ?, ?, ?, ?)`
+          )
+          .run(jobId, batchId, platform, sourceKey, previewHash, String(process.pid), leaseIso, nowIso);
+      }
+      this.db.exec('COMMIT');
+      return { claimed: true, job: this.getJob(jobId) };
+    } catch (err) {
+      try { this.db.exec('ROLLBACK'); } catch { /* ignore */ }
+      throw err;
+    }
+  }
+
+  renewJobLease(jobId, leaseMs = 30_000, nowMs = Date.now()) {
+    const leaseIso = new Date(nowMs + leaseMs).toISOString();
+    this.db
+      .prepare(`UPDATE publish_jobs SET lease_expires_at = ? WHERE job_id = ? AND stage = 'PUSHING'`)
+      .run(leaseIso, jobId);
+    return leaseIso;
   }
 
   getBatchJobs(batchId) {

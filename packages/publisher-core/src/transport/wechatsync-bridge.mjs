@@ -21,6 +21,7 @@ export const PLATFORM_DRAFT_URL_BUILDERS = Object.freeze({
       ? `https://editor.csdn.net/md?articleId=${draftId}`
       : 'https://mp.csdn.net/mp_blog/manage/article',
   wechat: () => 'https://mp.weixin.qq.com/',
+  devto: () => 'https://dev.to/dashboard',
 });
 
 export function buildPlatformDraftUrl(platform, draftId = null) {

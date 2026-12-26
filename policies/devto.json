@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "platform": "devto",
+  "limits": {
+    "maxTitleLength": 150,
+    "maxDescriptionLength": 160,
+    "maxTagsCount": 4,
+    "maxTagLength": 30,
+    "maxBodyLength": 200000
+  },
+  "tag_aliases": {
+    "c++": "cpp",
+    "c++17": "cpp",
+    "c++20": "cpp",
+    "c++23": "cpp",
+    "node.js": "nodejs",
+    "ci/cd": "cicd",
+    "oauth2": "oauth2",
+    "oauth 2.0": "oauth2",
+    "web development": "webdev"
+  },
+  "blocked_commercial_domains": [
+    "lemonsqueezy.com",
+    "gumroad.com",
+    "leanpub.com",
+    "mbd.pub",
+    "afdian.com",
+    "afdian.net",
+    "xiaobot.net",
+    "t.cn",
+    "bit.ly",
+    "tinyurl.com",
+    "dwz.cn"
+  ],
+  "ai_disclosure_options": [
+    "no_ai",
+    "some_ai",
+    "fully_autonomous"
+  ],
+  "require_remote_images_only": true
+}

@@ -9,6 +9,7 @@ const CREATOR_URLS = Object.freeze({
   zhihu: 'https://www.zhihu.com/creator',
   csdn: 'https://mp.csdn.net/',
   wechat: 'https://mp.weixin.qq.com/',
+  devto: 'https://dev.to/dashboard',
 });
 
 /**
@@ -159,13 +160,61 @@ export function diagnosePublishError(err, context = {}) {
     };
   }
 
-  if (exitCode === EXIT_CODES.AUTH_FAILED || code === 'AUTH_FAILED') {
+  if (code === 'DEVTO_STATUS_CHECK_FAILED') {
     return {
-      errorCode: platform === 'juejin' ? 'JUEJIN_AUTH_FAILED' : code,
+      errorCode: code,
+      exitCode: EXIT_CODES.ERROR,
+      severity: 'retry_later',
+      title: 'Dev.to 远端草稿状态核验失败（尚未写入）',
+      cause: '更新前查询远端状态发生网络异常或超时，本次尚未发出任何写请求，原草稿 ID 与账本状态均未改动。',
+      steps: ['检查本地网络连接后，直接点击重试即可'],
+      quickAction: { type: 'retry', label: '重试推送' },
+      copyCommand: null,
+      helpUrl,
+      detail: rawMessage,
+    };
+  }
+
+  if (code === 'JOB_ALREADY_RUNNING') {
+    return {
+      errorCode: code,
+      exitCode: EXIT_CODES.ERROR,
+      severity: 'retry_later',
+      title: '该文章在当前平台已有进行中的推送任务',
+      cause: '为防止并发重复建草稿，系统已拒绝重复提交。',
+      steps: ['等待当前任务完成后再查看发版记录或重试'],
+      quickAction: { type: 'retry', label: '刷新状态' },
+      copyCommand: null,
+      helpUrl,
+      detail: rawMessage,
+    };
+  }
+
+  if (code === 'DEVTO_REMOTE_NOT_FOUND') {
+    return {
+      errorCode: code,
+      exitCode: EXIT_CODES.RECONCILE_REQUIRED,
+      severity: 'reconcile_required',
+      title: 'Dev.to 远端草稿未找到（404）',
+      cause: '本地记录的 draft_id 在 Dev.to 远端已不存在（可能已在网页端被手动删除）。',
+      steps: [
+        '打开 Dev.to Dashboard 确认该草稿是否已被删除',
+        '如确认已删除，请在「发版记录」页面手动点击「解绑远端草稿 ID」后再重新推送新建',
+      ],
+      quickAction: { type: 'open_reconcile', label: '打开 Dev.to Dashboard' },
+      copyCommand: null,
+      helpUrl,
+      detail: rawMessage,
+    };
+  }
+
+  if (exitCode === EXIT_CODES.AUTH_FAILED || code === 'AUTH_FAILED' || code === 'DEVTO_AUTH_FAILED') {
+    return {
+      errorCode: platform === 'juejin' ? 'JUEJIN_AUTH_FAILED' : platform === 'devto' ? 'DEVTO_AUTH_FAILED' : code,
       exitCode: EXIT_CODES.AUTH_FAILED,
       severity: 'action_required',
-      title: `${platform || '平台'}登录态已失效（401）`,
-      cause: '本地凭据已过期或缺失，平台拒绝了本次请求。',
+      title: `${platform || '平台'}鉴权失败（401/403）`,
+      cause: '本地凭据已过期、被撤销或缺失，平台拒绝了本次请求。',
       steps:
         platform === 'juejin'
           ? [
@@ -173,10 +222,16 @@ export function diagnosePublishError(err, context = {}) {
               '更新项目根目录 .env 中的 JUEJIN_COOKIE（无需修改任何文章原稿）',
               '保存 .env 后点击下方按钮重测并继续',
             ]
-          : [
-              `在${browserLabel}中重新登录该平台创作者中心`,
-              '确认登录态有效后点击下方按钮重测并继续',
-            ],
+          : platform === 'devto'
+            ? [
+                '打开 Dev.to Settings → Extensions 重新生成 API Key',
+                '更新项目根目录 .env 中的 DEVTO_API_KEY（无需修改原稿）并重启 Studio',
+                '回到此处点击「重测并继续」解锁平台',
+              ]
+            : [
+                `在${browserLabel}中重新登录该平台创作者中心`,
+                '确认登录态有效后点击下方按钮重测并继续',
+              ],
       quickAction: { type: 'probe_and_retry', label: '我已更新，重测并继续' },
       copyCommand: null,
       helpUrl,

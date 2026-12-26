@@ -2,6 +2,7 @@ export * from './utils/errors.mjs';
 export * from './utils/fs.mjs';
 export * from './utils/redact.mjs';
 export * from './utils/content.mjs';
+export * from './utils/template-guard.mjs';
 export * from './utils/diagnosis.mjs';
 export * from './utils/sandbox.mjs';
 export * from './ledger/index.mjs';

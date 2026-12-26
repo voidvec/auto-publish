@@ -1,17 +1,20 @@
+import path from 'node:path';
 import {
   EXIT_CODES,
   LEDGER_STATES,
   PublishLedger,
   loadMarkdownArticle,
+  loadPolicyConfig,
   redactSecrets,
 } from '@auto-publish/publisher-core';
 import { runCli as runJuejinCli } from '@auto-publish/juejin';
 import { ZHIHU_CONTRACT, ZhihuDraftAdapter } from '@auto-publish/zhihu';
 import { CSDN_CONTRACT, CsdnDraftAdapter } from '@auto-publish/csdn';
 import { WECHAT_ADAPTER_CONTRACT, runWechatAdapter } from '@auto-publish/wechat-adapter';
+import { DevtoDraftWriter, prepareDevtoBody, validateDevtoArticle } from '../../devto/src/index.mjs';
 import { createStudioServer } from '../../studio/src/index.mjs';
 
-const PLATFORMS = ['juejin', 'zhihu', 'csdn', 'wechat'];
+const PLATFORMS = ['juejin', 'zhihu', 'csdn', 'wechat', 'devto'];
 
 const HELP = `pub - auto-publish 多平台统一发布总入口
 
@@ -22,6 +25,7 @@ const HELP = `pub - auto-publish 多平台统一发布总入口
   pub zhihu [--markdown <file.md>] [--dry-run|--no-dry-run] [--driver Wechatsync|CdpDraftEnhancer|ZhihuSync] [--ledger <path>]
   pub csdn [--markdown <file.md>] [--dry-run|--no-dry-run] [--enable-toc] [--ledger <path>]
   pub wechat --markdown <file.md> [--account <alias>] [--dry-run]
+  pub devto --markdown <file.md> [--dry-run|--no-dry-run] [--canonical-url <url>] [--series <name>] [--tags <a,b>] [--ai-disclosure <no_ai|some_ai|fully_autonomous>]
 
 示例:
   node packages/cli/bin/pub.mjs juejin --markdown ./packages/juejin/examples/sample-article.md --taxonomy ./packages/juejin/examples/juejin-taxonomy.sample.json --dry-run
@@ -146,6 +150,55 @@ export async function runPubCli(argv = process.argv.slice(2)) {
         dryRun: !rest.includes('--no-dry-run'),
       });
       process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+      return EXIT_CODES.OK;
+    }
+    if (platform === 'devto') {
+      const markdownPath = getFlagValue(rest, '--markdown');
+      if (!markdownPath) {
+        process.stderr.write(`${JSON.stringify({ ok: false, exitCode: EXIT_CODES.ERROR, message: '缺少 --markdown <file.md>' }, null, 2)}\n`);
+        return EXIT_CODES.ERROR;
+      }
+      const dryRun = !rest.includes('--no-dry-run');
+      const overrides = {};
+      const canonicalUrl = getFlagValue(rest, '--canonical-url');
+      const series = getFlagValue(rest, '--series');
+      const tags = getFlagValue(rest, '--tags');
+      const aiDisclosureLevel = getFlagValue(rest, '--ai-disclosure');
+      if (canonicalUrl) overrides.canonicalUrl = canonicalUrl;
+      if (series) overrides.series = series;
+      if (tags) overrides.tags = tags;
+      if (aiDisclosureLevel) overrides.aiDisclosureLevel = aiDisclosureLevel;
+
+      const article = await loadMarkdownArticle(markdownPath, { overrides, stripLeadingComments: true });
+      const policyCfg = await loadPolicyConfig(path.resolve(process.cwd(), 'policies'), 'devto');
+      const body = prepareDevtoBody(article.body);
+      const validation = await validateDevtoArticle(
+        { ...article, body, hasFrontmatter: article.metadataSource === 'frontmatter' },
+        policyCfg,
+        { probeCanonical: false }
+      );
+      if (!validation.ok) {
+        process.stderr.write(`${JSON.stringify({ ok: false, exitCode: EXIT_CODES.POLICY_BLOCKED, issues: validation.issues }, null, 2)}\n`);
+        return EXIT_CODES.POLICY_BLOCKED;
+      }
+      if (dryRun) {
+        process.stdout.write(
+          `${JSON.stringify({ ok: true, dryRun: true, title: article.title, tags: validation.tags, canonicalUrl: article.canonicalUrl || null, series: article.series || null, warnings: validation.issues }, null, 2)}\n`
+        );
+        return EXIT_CODES.OK;
+      }
+      const writer = new DevtoDraftWriter({ apiKey: process.env.DEVTO_API_KEY });
+      const res = await writer.upsertDraft({
+        title: article.title,
+        bodyMarkdown: body,
+        tags: validation.tags,
+        description: article.briefContent,
+        series: article.series,
+        canonicalUrl: article.canonicalUrl,
+        mainImage: article.coverImage,
+        aiDisclosureLevel: article.aiDisclosureLevel,
+      });
+      process.stdout.write(`${JSON.stringify({ ok: true, dryRun: false, ...res, warnings: validation.issues }, null, 2)}\n`);
       return EXIT_CODES.OK;
     }
 

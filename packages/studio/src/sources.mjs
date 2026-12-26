@@ -42,6 +42,7 @@ export function inferRecommendedPlatforms(fileName, commentPlatform = '') {
   if (lower.includes('知乎') || lower.includes('zhihu')) picks.push('zhihu');
   if (lower.includes('csdn')) picks.push('csdn');
   if (lower.includes('公众号') || lower.includes('微信') || lower.includes('wechat')) picks.push('wechat');
+  if (lower.includes('devto') || lower.includes('dev.to') || /_en\.md$/i.test(fileName)) picks.push('devto');
   return picks.length > 0 ? picks : ['juejin'];
 }
 

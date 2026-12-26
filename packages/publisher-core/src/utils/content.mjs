@@ -85,6 +85,14 @@ const COMMENT_META_KEY_MAP = Object.freeze({
   'platform': 'platform',
   'ai声明': 'aiDisclosure',
   'ai_disclosure': 'aiDisclosure',
+  'ai_disclosure_level': 'aiDisclosureLevel',
+  'canonical_url': 'canonicalUrl',
+  'canonical': 'canonicalUrl',
+  '原文链接': 'canonicalUrl',
+  'series': 'series',
+  '系列': 'series',
+  'slug': 'slug',
+  'url_slug': 'slug',
 });
 
 export function splitTagsString(raw) {
@@ -209,6 +217,15 @@ export function resolveArticleMetadata(rawMarkdown, options = {}) {
   const ovCover = String(overrides.coverImage || overrides.cover || '').trim();
   const coverImage = ovCover || fmCover || cmCover;
 
+  const canonicalUrl = String(
+    overrides.canonicalUrl || overrides.canonical_url || frontmatter.canonical_url || frontmatter.canonical || commentMeta.canonicalUrl || ''
+  ).trim();
+  const series = String(overrides.series || frontmatter.series || commentMeta.series || '').trim();
+  const slug = String(overrides.slug || frontmatter.slug || commentMeta.slug || '').trim();
+  const aiDisclosureLevel = String(
+    overrides.aiDisclosureLevel || overrides.ai_disclosure_level || frontmatter.ai_disclosure_level || commentMeta.aiDisclosureLevel || ''
+  ).trim();
+
   const metadataWarnings = [];
   const clampLimits = !hasFrontmatter ? options.clampNonFrontmatterLimits || null : null;
   if (clampLimits) {
@@ -261,6 +278,10 @@ export function resolveArticleMetadata(rawMarkdown, options = {}) {
     tags,
     briefContent,
     coverImage,
+    canonicalUrl,
+    series,
+    slug,
+    aiDisclosureLevel,
     body: compiledBody,
     metadataWarnings,
     rawFingerprint: sha256(normalizedRaw),
@@ -352,14 +373,22 @@ export function canonicalizeArticle(article) {
     .join('\n')
     .trim();
 
-  return JSON.stringify({
+  const payload = {
     title: String(article.title || '').trim(),
     category: String(article.category || '').trim(),
     tags: normalizedTags,
     briefContent: String(article.briefContent || '').trim(),
     coverImage: String(article.coverImage || '').trim(),
     body: normalizedBody,
-  });
+  };
+  // Backward-compatible: only include optional overseas fields when non-empty so domestic fingerprints never drift
+  const canonicalUrl = String(article.canonicalUrl || '').trim();
+  const series = String(article.series || '').trim();
+  const slug = String(article.slug || '').trim();
+  if (canonicalUrl) payload.canonicalUrl = canonicalUrl;
+  if (series) payload.series = series;
+  if (slug) payload.slug = slug;
+  return JSON.stringify(payload);
 }
 
 export function computeArticleFingerprint(article) {
@@ -391,6 +420,10 @@ export async function loadMarkdownArticle(markdownPath, options = {}) {
     tags: resolved.tags,
     briefContent: resolved.briefContent,
     coverImage: resolved.coverImage,
+    canonicalUrl: resolved.canonicalUrl,
+    series: resolved.series,
+    slug: resolved.slug,
+    aiDisclosureLevel: resolved.aiDisclosureLevel,
     body: resolved.body,
     images,
   };

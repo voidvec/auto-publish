@@ -11,6 +11,7 @@
     "@auto-publish/juejin": "*",
     "@auto-publish/zhihu": "*",
     "@auto-publish/csdn": "*",
-    "@auto-publish/wechat-adapter": "*"
+    "@auto-publish/wechat-adapter": "*",
+    "@auto-publish/devto": "*"
   }
 }
