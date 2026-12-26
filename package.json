@@ -16,7 +16,8 @@
     "test": "node --test test/*.test.mjs packages/juejin/test/*.test.mjs",
     "smoke": "node ./packages/cli/bin/pub.mjs juejin --markdown ./packages/juejin/examples/sample-article.md --taxonomy ./packages/juejin/examples/juejin-taxonomy.sample.json --dry-run",
     "pub": "node --env-file-if-exists=.env ./packages/cli/bin/pub.mjs",
-    "studio": "node --env-file-if-exists=.env ./packages/cli/bin/pub.mjs studio"
+    "studio": "node --env-file-if-exists=.env ./packages/cli/bin/pub.mjs studio",
+    "mcp": "node --env-file-if-exists=.env ./packages/cli/bin/pub.mjs mcp"
   },
   "description": "多平台自动化发布工具 Monorepo（零重依赖 ESM：publisher-core / juejin / zhihu / csdn / wechat-adapter / cli）",
   "license": "MIT"

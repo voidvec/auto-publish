@@ -12,7 +12,7 @@ import { ZHIHU_CONTRACT, ZhihuDraftAdapter } from '@auto-publish/zhihu';
 import { CSDN_CONTRACT, CsdnDraftAdapter } from '@auto-publish/csdn';
 import { WECHAT_ADAPTER_CONTRACT, runWechatAdapter } from '@auto-publish/wechat-adapter';
 import { DevtoDraftWriter, prepareDevtoBody, validateDevtoArticle } from '../../devto/src/index.mjs';
-import { createStudioServer } from '../../studio/src/index.mjs';
+import { PublishService, createStudioServer, createMcpServer } from '../../studio/src/index.mjs';
 
 const PLATFORMS = ['juejin', 'zhihu', 'csdn', 'wechat', 'devto'];
 
@@ -21,6 +21,7 @@ const HELP = `pub - auto-publish 多平台统一发布总入口
 用法:
   pub list
   pub studio [--port 4318] [--sources <path>] [--db <path>]
+  pub mcp [--sources <path>] [--db <path>]
   pub juejin [juejin-publish 参数...]
   pub zhihu [--markdown <file.md>] [--dry-run|--no-dry-run] [--driver Wechatsync|CdpDraftEnhancer|ZhihuSync] [--ledger <path>]
   pub csdn [--markdown <file.md>] [--dry-run|--no-dry-run] [--enable-toc] [--ledger <path>]
@@ -69,6 +70,25 @@ export async function runPubCli(argv = process.argv.slice(2)) {
         process.once('SIGINT', shutdown);
         process.once('SIGTERM', shutdown);
       });
+      return EXIT_CODES.OK;
+    }
+    if (platform === 'mcp') {
+      const sourcesConfigPath = getFlagValue(rest, '--sources') || undefined;
+      const dbPath = getFlagValue(rest, '--db') || undefined;
+      const service = new PublishService({
+        sourcesConfigPath,
+        dbPath,
+        logger: (line) => process.stderr.write(`${line}\n`),
+      });
+      const mcp = createMcpServer({ service });
+      const shutdown = () => {
+        mcp.close();
+        service.close();
+      };
+      process.once('SIGINT', shutdown);
+      process.once('SIGTERM', shutdown);
+      await mcp.start();
+      service.close();
       return EXIT_CODES.OK;
     }
     if (platform === 'juejin') {
