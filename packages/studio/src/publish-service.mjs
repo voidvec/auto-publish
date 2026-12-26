@@ -24,11 +24,18 @@ import {
   PolicyBlockedError,
   ReconcileRequiredError,
   PublishCoreError,
+  assertSafeImageFile,
   redactSecrets,
 } from '@auto-publish/publisher-core';
 import { loadTaxonomy, syncTaxonomy } from '../../juejin/src/taxonomy/index.mjs';
 import { validateArticlePolicy } from '../../juejin/src/policy/index.mjs';
 import { JuejinTransport, JuejinDraftWriter, MockJuejinDraftWriter } from '../../juejin/src/transport/index.mjs';
+import {
+  ImageUploadCache,
+  LiveJuejinImageXAdapter,
+  uploadLocalImages,
+  replaceImagePaths,
+} from '../../juejin/src/imagex/index.mjs';
 import { ZhihuDraftAdapter, findDisallowedZhihuLinks } from '@auto-publish/zhihu';
 import { CsdnDraftAdapter, prepareCsdnMarkdown } from '@auto-publish/csdn';
 import { runWechatAdapter } from '@auto-publish/wechat-adapter';
@@ -195,6 +202,8 @@ export class PublishService {
     this.wechatsyncExecImpl = options.wechatsyncExecImpl || undefined;
     this.browserSpawnImpl = options.browserSpawnImpl || spawn;
     this.juejinWriterFactory = options.juejinWriterFactory || null;
+    this.juejinImageAdapterFactory = options.juejinImageAdapterFactory || null;
+    this.imageCachePath = options.imageCachePath || path.resolve(process.cwd(), '.cache', 'juejin-image-cache.json');
     this.devtoWriterFactory = options.devtoWriterFactory || null;
     this.logger =
       typeof options.logger === 'function'
@@ -867,12 +876,39 @@ export class PublishService {
       let taxonomy = null;
 
       if (platform === 'juejin') {
+        const allowedRoots = sources.map((s) => s.root).filter(Boolean);
+        const localImgs = (compiled.images || []).filter((img) => img.isLocal);
+        const verifiedLocalMap = {};
+        for (const img of localImgs) {
+          const absImg = path.resolve(path.dirname(resolved.sourcePath), img.src);
+          try {
+            await assertSafeImageFile(absImg, allowedRoots);
+            verifiedLocalMap[img.src] = 'pending-imagex-upload';
+          } catch (secErr) {
+            issues.push({
+              level: 'ERROR',
+              code: 'IMAGEX_LOCAL_IMAGE_INVALID',
+              field: 'images',
+              line: img.line,
+              message: `本地图片校验未通过 (${img.src})：${secErr?.message || String(secErr)}`,
+            });
+          }
+        }
+        if (Object.keys(verifiedLocalMap).length > 0) {
+          issues.push({
+            level: 'WARN',
+            code: 'JUEJIN_LOCAL_IMAGES_WILL_UPLOAD',
+            field: 'images',
+            message: `检测到 ${Object.keys(verifiedLocalMap).length} 张合法本地图片，推送草稿时将自动经掘金 ImageX 上传并替换外链（不改原稿）`,
+          });
+        }
         const taxonomyInfo = await loadTaxonomy(settings.paths.taxonomyPath);
         const policy = validateArticlePolicy(compiled, {
           taxonomySnapshot: taxonomyInfo.snapshot,
           taxonomyGraceExpired: taxonomyInfo.graceExpired,
           taxonomyStale: taxonomyInfo.stale,
           limits: policyCfg.limits,
+          resolvedImageUrls: verifiedLocalMap,
           allowSimulatedImages: false,
         });
         issues.push(...policy.issues);
@@ -1158,6 +1194,47 @@ export class PublishService {
           account: 'default',
           allowMissing: dryRun,
         });
+        let finalBody = compiled.body;
+        let finalCoverImage = compiled.coverImage;
+        const localImgs = [...(compiled.images || []).filter((img) => img.isLocal)];
+        const isLocalCover = Boolean(finalCoverImage && !/^https?:\/\//i.test(finalCoverImage));
+        if (isLocalCover) {
+          localImgs.push({ src: finalCoverImage, isLocal: true });
+        }
+        if (localImgs.length > 0) {
+          const { sources } = await this.getSources();
+          const allowedRoots = sources.map((s) => s.root).filter(Boolean);
+          const imageAdapter = dryRun
+            ? undefined
+            : this.juejinImageAdapterFactory
+              ? this.juejinImageAdapterFactory(creds)
+              : new LiveJuejinImageXAdapter({
+                  creds,
+                  fetchImpl: this.fetchImpl,
+                  timeoutMs: settings.timeouts.juejinWriteMs,
+                });
+          const uploadRes = await uploadLocalImages(localImgs, {
+            baseDir: path.dirname(sourcePath),
+            allowedRoots,
+            cache: new ImageUploadCache(this.imageCachePath),
+            dryRun,
+            adapter: imageAdapter,
+            concurrency: 2,
+            signal,
+            onBeforeRequest: () => (!dryRun ? this.store.renewJobLease(job.job_id, 30_000) : null),
+          });
+          if (!uploadRes.allSucceeded) {
+            const failed = uploadRes.results.filter((r) => r.status === 'failed');
+            throw new PolicyBlockedError(
+              `掘金 ImageX 图片上传失败（${failed.length} 张），已中止建稿避免出现死链`,
+              failed.map((f) => ({ level: 'ERROR', code: 'IMAGEX_UPLOAD_FAILED', field: 'images', message: `${f.src}: ${f.error}` }))
+            );
+          }
+          finalBody = replaceImagePaths(finalBody, uploadRes.urlMap);
+          if (isLocalCover && uploadRes.urlMap[finalCoverImage]) {
+            finalCoverImage = uploadRes.urlMap[finalCoverImage];
+          }
+        }
         const writer = dryRun
           ? new MockJuejinDraftWriter()
           : this.juejinWriterFactory
@@ -1170,11 +1247,11 @@ export class PublishService {
         const transport = new JuejinTransport({ dryRun });
         const tx = await transport.createOrPublish({
           title: compiled.title,
-          content: compiled.body,
+          content: finalBody,
           categoryId: previewItem.taxonomy.category.category_id,
           tagIds: previewItem.taxonomy.tags.map((t) => t.tag_id),
           briefContent: compiled.briefContent,
-          coverImage: compiled.coverImage,
+          coverImage: finalCoverImage,
           existingDraftId: draftId,
           mode: 'draft',
           confirmPublish: false,

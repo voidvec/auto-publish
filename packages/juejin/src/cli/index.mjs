@@ -14,7 +14,7 @@ import {
 } from '@auto-publish/publisher-core';
 import { loadTaxonomy, syncTaxonomy } from '../taxonomy/index.mjs';
 import { validateArticlePolicy } from '../policy/index.mjs';
-import { uploadLocalImages, replaceImagePaths, ImageUploadCache } from '../imagex/index.mjs';
+import { uploadLocalImages, replaceImagePaths, ImageUploadCache, LiveJuejinImageXAdapter } from '../imagex/index.mjs';
 import {
   JuejinTransport,
   JuejinDraftWriter,
@@ -104,10 +104,15 @@ export async function runPublishPipeline(cliArgs, config, options = {}) {
   if (isLiveWrite) heartbeat.start();
 
   try {
+    const useMockImages = dryRun || writerType === 'mock';
+    const imageAdapter = useMockImages
+      ? undefined
+      : options.imageAdapter || new LiveJuejinImageXAdapter({ creds, fetchImpl: options.fetchImpl });
     const uploadResult = await uploadLocalImages(article.images, {
       baseDir: article.baseDir,
       cache: new ImageUploadCache(config.imageCachePath),
-      dryRun: dryRun || writerType === 'mock',
+      dryRun: useMockImages,
+      adapter: imageAdapter,
       concurrency: 2,
       signal: heartbeat.signal,
     });
