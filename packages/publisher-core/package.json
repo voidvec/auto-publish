@@ -17,7 +17,7 @@
     "./mcp": "./src/mcp/index.mjs"
   },
   "engines": {
-    "node": ">=18.0.0"
+    "node": ">=22.13.0"
   },
   "description": "多平台自动化发布通用底座（零重依赖 ESM，无平台私有逻辑）",
   "license": "MIT"
