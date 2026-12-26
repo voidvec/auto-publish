@@ -154,16 +154,16 @@ async function countMarkdownFilesQuick(dirPath, maxDepth = 4, depth = 0) {
 
 async function filterJuejinWhitelistedTags(rawTags, categoryName, taxonomyPath, maxTags = 3) {
   const input = Array.isArray(rawTags) ? rawTags.map((t) => String(t || '').trim()).filter(Boolean) : [];
-  if (input.length === 0) return { tags: [], dropped: [] };
+  if (input.length === 0) return { tags: [], dropped: [], clamped: [] };
   let snapshot = null;
   try {
     const info = await loadTaxonomy(taxonomyPath);
     snapshot = info?.snapshot || null;
   } catch {
-    return { tags: input.slice(0, maxTags), dropped: [] };
+    return { tags: input.slice(0, maxTags), dropped: [], clamped: input.slice(maxTags) };
   }
   if (!snapshot || !Array.isArray(snapshot.tags)) {
-    return { tags: input.slice(0, maxTags), dropped: [] };
+    return { tags: input.slice(0, maxTags), dropped: [], clamped: input.slice(maxTags) };
   }
   const aliasMap = snapshot.alias_map || {};
   const mapAlias = (val) => aliasMap[val] || aliasMap[val.toLowerCase()] || val;
@@ -195,7 +195,7 @@ async function filterJuejinWhitelistedTags(rawTags, categoryName, taxonomyPath, 
       dropped.push(raw);
     }
   }
-  return { tags: kept.slice(0, maxTags), dropped };
+  return { tags: kept.slice(0, maxTags), dropped, clamped: kept.slice(maxTags) };
 }
 
 export class PublishService {
@@ -738,12 +738,18 @@ export class PublishService {
           ? mergedOverrides.tags.length > 0
           : String(mergedOverrides.tags).trim().length > 0)
     );
+    const clampLimits =
+      platform === 'juejin'
+        ? hasExplicitTagOverride
+          ? policyCfg.limits
+          : { ...(policyCfg.limits || {}), maxTagsCount: undefined }
+        : null;
     const article = await loadMarkdownArticle(sourcePath, {
       overrides: mergedOverrides,
       stripLeadingComments:
         platform === 'csdn' ? settings.defaults.csdn.stripLeadingComments !== false : true,
       stripLeadingH1WhenUnstructured: platform === 'juejin',
-      clampNonFrontmatterLimits: platform === 'juejin' ? policyCfg.limits : null,
+      clampNonFrontmatterLimits: clampLimits,
     });
 
     const finalCategory =
@@ -762,6 +768,7 @@ export class PublishService {
       !hasExplicitTagOverride &&
       article.metadataSource !== 'frontmatter'
     ) {
+      const maxTags = policyCfg.limits?.maxTagsCount || 3;
       const rawCandidateTags =
         Array.isArray(article.commentMeta?.tags) && article.commentMeta.tags.length > 0
           ? article.commentMeta.tags
@@ -770,7 +777,7 @@ export class PublishService {
         rawCandidateTags,
         finalCategory,
         settings.paths.taxonomyPath,
-        policyCfg.limits?.maxTagsCount || 3
+        maxTags
       );
       if (filtered.dropped.length > 0) {
         metadataWarnings.push({
@@ -780,10 +787,18 @@ export class PublishService {
           message: `已自动过滤非掘金白名单标签：${filtered.dropped.join('、')}`,
         });
       }
+      if (filtered.clamped.length > 0) {
+        metadataWarnings.push({
+          level: 'WARN',
+          code: 'AUTO_CLAMPED_TAGS',
+          field: 'tags',
+          message: `从注释头提取的掘金白名单标签超出上限 ${maxTags}，已临时截取前 ${maxTags} 个（忽略：${filtered.clamped.join('、')}，未修改原稿）`,
+        });
+      }
       if (filtered.tags.length > 0) {
         finalTags = filtered.tags;
       } else if (Array.isArray(settings.defaults.juejin.defaultTags) && settings.defaults.juejin.defaultTags.length > 0) {
-        finalTags = settings.defaults.juejin.defaultTags.slice(0, policyCfg.limits?.maxTagsCount || 3);
+        finalTags = settings.defaults.juejin.defaultTags.slice(0, maxTags);
       }
     }
 
