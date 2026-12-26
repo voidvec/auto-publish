@@ -106,6 +106,17 @@ test('Phase A-1: 国内双指纹零漂移 + 旧 SQLite 表幂等 ALTER TABLE 迁
     assert.equal(parsed.canonicalUrl, '');
     assert.equal(parsed.series, '');
 
+    // Verify Windows PowerShell UTF-8 BOM frontmatter parses cleanly
+    const bomFile = path.join(articlesDir, 'bom-en.md');
+    await fs.writeFile(
+      bomFile,
+      `\uFEFF---\ntitle: BOM Test Title\ntags: [C++20, backend]\n---\n\nHello BOM.\n`,
+      'utf8'
+    );
+    const bomParsed = await loadMarkdownArticle(bomFile);
+    assert.equal(bomParsed.title, 'BOM Test Title');
+    assert.equal(bomParsed.metadataSource, 'frontmatter');
+
     const service = new PublishService({
       store,
       sourcesConfigPath: sourcesPath,

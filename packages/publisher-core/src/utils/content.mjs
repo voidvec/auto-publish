@@ -24,7 +24,7 @@ function parseScalar(raw) {
 }
 
 export function parseFrontmatter(rawMarkdown) {
-  const normalized = String(rawMarkdown || '').replace(/\r\n/g, '\n');
+  const normalized = String(rawMarkdown || '').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
   if (!normalized.startsWith('---\n')) {
     return { frontmatter: {}, body: normalized, hasFrontmatter: false };
   }
