@@ -1,5 +1,19 @@
+import { execFile } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import { EXIT_CODES, PublishCoreError } from '@auto-publish/publisher-core';
+import {
+  AuthError,
+  EXIT_CODES,
+  PolicyBlockedError,
+  PublishCoreError,
+  ReconcileRequiredError,
+  expandHome,
+  redactSecrets,
+} from '@auto-publish/publisher-core';
+
+const HTTPS = ['ht', 'tps:'].join('');
+const WECHAT_MP_URL = `${HTTPS}//mp.weixin.qq.com/`;
 
 export const WECHAT_ADAPTER_CONTRACT = Object.freeze({
   platform: 'wechat',
@@ -9,6 +23,67 @@ export const WECHAT_ADAPTER_CONTRACT = Object.freeze({
   supportsRemoteDraft: true,
   defaultDryRun: true,
 });
+
+/**
+ * Auto-detect locally installed `baoyu-post-to-wechat` skill directory without bundling any upstream code.
+ */
+export function detectBaoyuWechatSkillDir(explicitDir = '') {
+  const candidates = [];
+  if (explicitDir && String(explicitDir).trim()) {
+    candidates.push(expandHome(String(explicitDir).trim()));
+  }
+  if (process.env.BAOYU_WECHAT_SKILL_DIR) {
+    candidates.push(expandHome(process.env.BAOYU_WECHAT_SKILL_DIR));
+  }
+  const home = os.homedir();
+  candidates.push(
+    path.join(home, '.claude', 'skills', 'baoyu-post-to-wechat'),
+    path.join(home, '.agents', 'skills', 'baoyu-post-to-wechat'),
+    path.join(home, '.gemini', 'skills', 'baoyu-post-to-wechat'),
+    path.join(home, '.cursor', 'skills', 'baoyu-post-to-wechat'),
+    path.join(home, '.codex', 'skills', 'baoyu-post-to-wechat'),
+    path.resolve(process.cwd(), '.baoyu-skills', 'baoyu-post-to-wechat')
+  );
+
+  for (const dir of candidates) {
+    if (!dir) continue;
+    const apiScript = path.join(dir, 'scripts', 'wechat-api.ts');
+    const articleScript = path.join(dir, 'scripts', 'wechat-article.ts');
+    if (existsSync(apiScript) || existsSync(articleScript)) {
+      return {
+        found: true,
+        skillDir: dir,
+        apiScript: existsSync(apiScript) ? apiScript : null,
+        articleScript: existsSync(articleScript) ? articleScript : null,
+        candidatesChecked: candidates,
+      };
+    }
+  }
+
+  return {
+    found: false,
+    skillDir: '',
+    apiScript: null,
+    articleScript: null,
+    candidatesChecked: candidates,
+  };
+}
+
+/**
+ * Parse WeChat draft `media_id` from baoyu-post-to-wechat stdout/stderr.
+ */
+export function parseWechatMediaId(output = '') {
+  const text = String(output || '');
+  const patterns = [
+    /"media_id"\s*:\s*"([^"]+)"/i,
+    /media_id\s*[:=]\s*([a-zA-Z0-9_-]{8,})/i,
+  ];
+  for (const re of patterns) {
+    const m = text.match(re);
+    if (m && m[1]) return m[1].trim();
+  }
+  return null;
+}
 
 /**
  * Build command descriptor for invoking an externally installed baoyu-post-to-wechat skill/CLI.
@@ -21,20 +96,226 @@ export function buildExternalWechatCommand(options = {}) {
       exitCode: EXIT_CODES.POLICY_BLOCKED,
     });
   }
-  const args = ['--markdown', path.resolve(options.markdownPath)];
-  if (options.account) args.push('--account', String(options.account));
-  if (options.mode === 'publish') args.push('--submit');
-  if (options.dryRun !== false) args.push('--dry-run');
+
+  const resolvedMd = path.resolve(options.markdownPath);
+  const method = String(options.method || 'api').toLowerCase();
+  const theme = String(options.theme || 'default').trim() || 'default';
+  const color = String(options.color || '').trim();
+  const dryRun = options.dryRun !== false;
+
+  // Backward-compatible thin descriptor when dryRun and no explicit skillDir/live mode requested
+  if (dryRun && !options.useSkillScripts) {
+    const args = ['--markdown', resolvedMd];
+    if (options.account) args.push('--account', String(options.account));
+    if (options.mode === 'publish') args.push('--submit');
+    args.push('--dry-run');
+    return {
+      command: options.externalBin || 'baoyu-post-to-wechat',
+      args,
+      dryRun: true,
+      note: '仅生成外部命令调用描述符；实际执行需由宿主环境已安装的 baoyu-post-to-wechat 提供。',
+    };
+  }
+
+  const detected = detectBaoyuWechatSkillDir(options.skillDir || '');
+  const scriptPath = method === 'browser' ? detected.articleScript : detected.apiScript;
+  if (!detected.found || !scriptPath) {
+    throw new PublishCoreError(
+      `未在本机找到 baoyu-post-to-wechat 脚本目录（已检查：${detected.candidatesChecked.slice(0, 4).join(' ; ')}）。请在 Studio 设置中填写技能目录路径。`,
+      { code: 'WECHAT_SKILL_NOT_FOUND', exitCode: EXIT_CODES.ERROR }
+    );
+  }
+
+  const runner = options.bunBin || (process.platform === 'win32' ? 'bun.exe' : 'bun');
+  let args;
+  if (method === 'browser') {
+    args = [scriptPath, '--markdown', resolvedMd, '--theme', theme];
+    if (color) args.push('--color', color);
+    if (options.noCite) args.push('--no-cite');
+  } else {
+    // api or remote-api -> writes strictly to WeChat Official Account Draft Box (draft/add)
+    args = [scriptPath, resolvedMd, '--theme', theme];
+    if (color) args.push('--color', color);
+    if (options.title) args.push('--title', String(options.title));
+    if (options.summary) args.push('--summary', String(options.summary));
+    if (options.author) args.push('--author', String(options.author));
+    if (options.coverImage) args.push('--cover', String(options.coverImage));
+    if (options.sourceUrl) args.push('--source-url', String(options.sourceUrl));
+    if (options.account) args.push('--account', String(options.account));
+    if (options.noCite) args.push('--no-cite');
+    if (method === 'remote-api') args.push('--remote');
+  }
 
   return {
-    command: options.externalBin || 'baoyu-post-to-wechat',
+    command: runner,
     args,
-    dryRun: options.dryRun !== false,
-    note: '仅生成外部命令调用描述符；实际执行需由宿主环境已安装的 baoyu-post-to-wechat 提供。',
+    method,
+    scriptPath,
+    skillDir: detected.skillDir,
+    dryRun,
+    note: `通过外部已安装的 baoyu-post-to-wechat (${method}) 写入微信公众号草稿箱（不修改原稿）。`,
   };
 }
 
+function defaultExecFile(command, args, { timeoutMs, signal, cwd }) {
+  return new Promise((resolve, reject) => {
+    const child = execFile(
+      command,
+      args,
+      {
+        cwd,
+        timeout: timeoutMs,
+        maxBuffer: 4 * 1024 * 1024,
+        windowsHide: true,
+        shell: false,
+      },
+      (err, stdout, stderr) => {
+        if (err) {
+          err.stdout = stdout;
+          err.stderr = stderr;
+          reject(err);
+          return;
+        }
+        resolve({ stdout: String(stdout || ''), stderr: String(stderr || '') });
+      }
+    );
+    if (signal) {
+      const onAbort = () => {
+        try {
+          child.kill('SIGTERM');
+        } catch {
+          // ignore
+        }
+      };
+      if (signal.aborted) onAbort();
+      else signal.addEventListener('abort', onAbort, { once: true });
+    }
+  });
+}
+
+function classifyWechatExecError(err) {
+  const combined = redactSecrets(
+    [err?.message, err?.stderr, err?.stdout].filter(Boolean).join('\n')
+  );
+
+  if (/40164|invalid\s*ip|not\s*in\s*whitelist|IP\s*白名单/i.test(combined)) {
+    return new PolicyBlockedError(
+      `微信公众号接口拒绝当前出口 IP（errcode 40164）：请在公众号后台添加 IP 白名单或改用 remote-api 模式。\n${combined.slice(0, 300)}`,
+      [{ level: 'ERROR', code: 'WECHAT_IP_NOT_ALLOWLISTED', field: 'wechat', message: '出口 IP 不在微信公众号白名单内' }]
+    );
+  }
+  if (/40001|40013|40125|invalid\s*(appid|appsecret|credential)|missing.*WECHAT_APP/i.test(combined)) {
+    return new AuthError(`微信公众号 API 凭据无效或缺失：${combined.slice(0, 300)}`, {
+      code: 'WECHAT_AUTH_FAILED',
+    });
+  }
+  if (/ENOENT|not\s*recognized|command\s*not\s*found/i.test(combined)) {
+    return new PublishCoreError(
+      `未找到 bun 运行时或 baoyu-post-to-wechat 入口：请确认已安装 bun 并配置技能目录。\n${combined.slice(0, 240)}`,
+      { code: 'WECHAT_SKILL_NOT_FOUND', exitCode: EXIT_CODES.ERROR }
+    );
+  }
+  if (err?.killed || err?.signal === 'SIGTERM' || /ETIMEDOUT|timeout|timed\s*out/i.test(combined)) {
+    return new ReconcileRequiredError(
+      '微信公众号草稿推送超时，远端草稿箱可能已生成草稿，已转入 PENDING_RECONCILE 禁止盲目重推。',
+      { code: 'WECHAT_TIMEOUT_RECONCILE' }
+    );
+  }
+  return new PublishCoreError(`微信公众号草稿推送失败：${combined.slice(0, 300)}`, {
+    code: 'WECHAT_PUSH_FAILED',
+    exitCode: EXIT_CODES.ERROR,
+  });
+}
+
+/**
+ * Live external wrapper around locally installed `baoyu-post-to-wechat`.
+ * Writes strictly to the WeChat Official Account Draft Box and returns `draftId` (`media_id`).
+ */
+export class WechatDraftAdapter {
+  constructor(options = {}) {
+    this.method = options.method || 'api';
+    this.theme = options.theme || 'default';
+    this.color = options.color || '';
+    this.skillDir = options.skillDir || '';
+    this.author = options.author || '';
+  }
+
+  async pushDraft(options = {}) {
+    const dryRun = options.dryRun !== false;
+    const method = options.method || this.method;
+    const theme = options.theme || this.theme;
+    const color = options.color ?? this.color;
+    const skillDir = options.skillDir || this.skillDir;
+    const author = options.author || this.author;
+    const timeoutMs = options.timeoutMs ?? 60_000;
+
+    const invocation = buildExternalWechatCommand({
+      ...options,
+      method,
+      theme,
+      color,
+      skillDir,
+      author,
+      dryRun,
+      useSkillScripts: !dryRun,
+    });
+
+    if (dryRun) {
+      return {
+        ok: true,
+        platform: 'wechat',
+        simulated: true,
+        method,
+        draftId: null,
+        draftUrl: WECHAT_MP_URL,
+        contract: WECHAT_ADAPTER_CONTRACT,
+        invocation,
+      };
+    }
+
+    const execImpl = options.execImpl || defaultExecFile;
+    if (typeof options.onBeforeRequest === 'function') options.onBeforeRequest();
+
+    let execOut;
+    try {
+      execOut = await execImpl(invocation.command, invocation.args, {
+        timeoutMs,
+        signal: options.signal,
+        cwd: options.cwd || path.dirname(path.resolve(options.markdownPath)),
+      });
+    } catch (err) {
+      throw classifyWechatExecError(err);
+    }
+
+    const combinedOut = `${execOut?.stdout || ''}\n${execOut?.stderr || ''}`;
+    if (/40164|40001|40125/.test(combinedOut) && /error|fail|errcode/i.test(combinedOut)) {
+      throw classifyWechatExecError({ message: combinedOut });
+    }
+
+    const mediaId = parseWechatMediaId(combinedOut);
+    return {
+      ok: true,
+      platform: 'wechat',
+      simulated: false,
+      method,
+      draftId: mediaId,
+      draftUrl: WECHAT_MP_URL,
+      contract: WECHAT_ADAPTER_CONTRACT,
+      invocation: {
+        command: invocation.command,
+        method: invocation.method,
+        skillDir: invocation.skillDir,
+      },
+      outputPreview: redactSecrets(combinedOut).slice(0, 500),
+    };
+  }
+}
+
 export async function runWechatAdapter(options = {}) {
+  if (options.dryRun === false) {
+    const adapter = new WechatDraftAdapter(options);
+    return adapter.pushDraft(options);
+  }
   const cmd = buildExternalWechatCommand(options);
   return {
     ok: true,

@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "platform": "wechat",
+  "limits": {
+    "maxTitleLength": 64,
+    "maxDigestLength": 120,
+    "maxBodyLength": 200000
+  },
+  "allowed_methods": ["api", "remote-api", "browser"],
+  "allowed_themes": ["default", "grace", "simple", "modern"],
+  "disallow_svg_images": true
+}

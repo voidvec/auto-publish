@@ -208,7 +208,43 @@ export function diagnosePublishError(err, context = {}) {
     };
   }
 
-  if (exitCode === EXIT_CODES.AUTH_FAILED || code === 'AUTH_FAILED' || code === 'DEVTO_AUTH_FAILED') {
+  if (code === 'WECHAT_SKILL_NOT_FOUND') {
+    return {
+      errorCode: code,
+      exitCode: EXIT_CODES.ERROR,
+      severity: 'action_required',
+      title: '未检测到本地 baoyu-post-to-wechat 技能或 bun 运行时',
+      cause: 'auto-publish 不内置上游源码，需要调用你本机已安装的 baoyu-post-to-wechat 脚本（及 bun）。',
+      steps: [
+        '确认本机已安装 bun（终端运行 bun --version 检查）',
+        '打开 Studio「设置 → 平台默认配置」，填入本机 baoyu-post-to-wechat 技能目录路径后保存',
+      ],
+      quickAction: { type: 'retry', label: '配置后重试' },
+      copyCommand: null,
+      helpUrl,
+      detail: rawMessage,
+    };
+  }
+
+  if (code === 'WECHAT_IP_NOT_ALLOWLISTED') {
+    return {
+      errorCode: code,
+      exitCode: EXIT_CODES.POLICY_BLOCKED,
+      severity: 'action_required',
+      title: '当前出口 IP 不在微信公众号白名单内（errcode 40164）',
+      cause: '微信公众号官方草稿 API 要求请求来源 IP 已登记在公众号后台白名单中。',
+      steps: [
+        '登录微信公众平台 → 设置与开发 → 基本配置 → IP 白名单，添加当前公网出口 IP',
+        '或在 Studio 设置中将公众号发布模式切换为 remote-api（走已加白名单的 SSH 服务器）或 browser 模式',
+      ],
+      quickAction: { type: 'retry', label: '加白后重试' },
+      copyCommand: null,
+      helpUrl,
+      detail: rawMessage,
+    };
+  }
+
+  if (exitCode === EXIT_CODES.AUTH_FAILED || code === 'AUTH_FAILED' || code === 'DEVTO_AUTH_FAILED' || code === 'WECHAT_AUTH_FAILED') {
     return {
       errorCode: platform === 'juejin' ? 'JUEJIN_AUTH_FAILED' : platform === 'devto' ? 'DEVTO_AUTH_FAILED' : code,
       exitCode: EXIT_CODES.AUTH_FAILED,

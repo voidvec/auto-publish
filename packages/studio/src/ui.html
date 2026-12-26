@@ -263,7 +263,25 @@
             </select>
           </div>
           <div class="field"><label>CSDN 默认专栏名</label><input id="set-csdn-col" placeholder="现代 C++20 / Drogon 后端实战" /></div>
-          <div class="field"><label>公众号外部工具命令</label><input id="set-wx-cmd" /></div>
+          <div class="field">
+            <label>公众号发布模式（baoyu-post-to-wechat）</label>
+            <select id="set-wx-method">
+              <option value="api">api（官方草稿箱 API，推荐）</option>
+              <option value="remote-api">remote-api（SSH 白名单代理）</option>
+              <option value="browser">browser（Chrome CDP 模拟）</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>公众号默认排版主题</label>
+            <select id="set-wx-theme">
+              <option value="default">default</option>
+              <option value="grace">grace</option>
+              <option value="simple">simple</option>
+              <option value="modern">modern</option>
+            </select>
+          </div>
+          <div class="field"><label>baoyu-post-to-wechat 技能目录（留空自动检测）</label><input id="set-wx-skill-dir" placeholder="留空自动搜索 ~/.claude/skills 等" /></div>
+          <div class="field"><label>公众号外部工具命令（演练占位）</label><input id="set-wx-cmd" /></div>
           <div class="field"><label>Dev.to 默认系列名 (Series)</label><input id="set-devto-series" placeholder="Modern C++20 Backend" /></div>
           <div class="field"><label>Dev.to 默认标签（最多4个，小写字母数字）</label><input id="set-devto-tags" placeholder="cpp,backend,opensource" /></div>
           <div class="field">
@@ -776,6 +794,9 @@ async function loadSettings() {
   document.getElementById('set-csdn-strip').checked = s.defaults.csdn.stripLeadingComments !== false;
   document.getElementById('set-csdn-toc').checked = Boolean(s.defaults.csdn.enableTocDefault);
   document.getElementById('set-wx-cmd').value = s.defaults.wechat.command || '';
+  document.getElementById('set-wx-method').value = s.defaults.wechat?.method || 'api';
+  document.getElementById('set-wx-theme').value = s.defaults.wechat?.theme || 'default';
+  document.getElementById('set-wx-skill-dir').value = s.defaults.wechat?.skillDir || '';
   document.getElementById('set-devto-series').value = s.defaults.devto?.defaultSeries || '';
   document.getElementById('set-devto-tags').value = (s.defaults.devto?.defaultTags || []).join(',');
   document.getElementById('set-devto-ai').value = s.defaults.devto?.defaultAiDisclosure || '';
@@ -925,6 +946,9 @@ async function saveSettings() {
       },
       wechat: {
         command: document.getElementById('set-wx-cmd').value.trim(),
+        method: document.getElementById('set-wx-method').value,
+        theme: document.getElementById('set-wx-theme').value,
+        skillDir: document.getElementById('set-wx-skill-dir').value.trim(),
       },
       devto: {
         defaultSeries: document.getElementById('set-devto-series').value.trim(),

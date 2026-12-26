@@ -38,7 +38,11 @@ import {
 } from '../../juejin/src/imagex/index.mjs';
 import { ZhihuDraftAdapter, findDisallowedZhihuLinks } from '@auto-publish/zhihu';
 import { CsdnDraftAdapter, prepareCsdnMarkdown } from '@auto-publish/csdn';
-import { runWechatAdapter } from '@auto-publish/wechat-adapter';
+import {
+  WechatDraftAdapter,
+  detectBaoyuWechatSkillDir,
+  runWechatAdapter,
+} from '@auto-publish/wechat-adapter';
 import {
   DevtoDraftWriter,
   validateDevtoArticle,
@@ -101,6 +105,11 @@ const DEFAULT_PLATFORM_DEFAULTS = Object.freeze({
   },
   wechat: {
     command: 'baoyu-post-to-wechat',
+    method: 'api',
+    theme: 'default',
+    color: '',
+    skillDir: '',
+    author: '',
   },
   devto: {
     defaultSeries: '',
@@ -200,6 +209,7 @@ export class PublishService {
       options.compiledDir || path.resolve(process.cwd(), '.cache', 'compiled');
     this.fetchImpl = options.fetchImpl || globalThis.fetch;
     this.wechatsyncExecImpl = options.wechatsyncExecImpl || undefined;
+    this.wechatExecImpl = options.wechatExecImpl || undefined;
     this.browserSpawnImpl = options.browserSpawnImpl || spawn;
     this.juejinWriterFactory = options.juejinWriterFactory || null;
     this.juejinImageAdapterFactory = options.juejinImageAdapterFactory || null;
@@ -659,11 +669,26 @@ export class PublishService {
       };
     }
 
+    const wxCfg = settings.defaults.wechat || {};
+    const detectedWx = detectBaoyuWechatSkillDir(wxCfg.skillDir || '');
+    const wxMethod = wxCfg.method || 'api';
+    if (!detectedWx.found && !this.wechatExecImpl) {
+      return {
+        platform,
+        healthy: false,
+        lock,
+        detail: `未检测到本地 baoyu-post-to-wechat 技能目录（可在设置中手动指定）`,
+        checkedAt,
+      };
+    }
     return {
       platform,
-      healthy: true,
+      healthy: lock.status !== PLATFORM_LOCK_STATUS.LOCKED,
       lock,
-      detail: `外部工具模式（${settings.defaults.wechat.command}，仅生成调用描述）`,
+      detail:
+        lock.status === PLATFORM_LOCK_STATUS.LOCKED
+          ? lock.reason_message
+          : `baoyu-post-to-wechat 已就绪（模式：${wxMethod}，主题：${wxCfg.theme || 'default'}）`,
       checkedAt,
     };
   }
@@ -931,6 +956,37 @@ export class PublishService {
         }
         issues.push(...runProseComplianceChecks(compiled.body, policyCfg));
       } else if (platform === 'csdn') {
+        issues.push(...runProseComplianceChecks(compiled.body, policyCfg));
+      } else if (platform === 'wechat') {
+        const maxTitle = policyCfg.limits?.maxTitleLength || 64;
+        if (compiled.title && compiled.title.length > maxTitle) {
+          issues.push({
+            level: 'ERROR',
+            code: 'WECHAT_TITLE_TOO_LONG',
+            field: 'title',
+            message: `公众号标题超过 ${maxTitle} 字上限（当前 ${compiled.title.length} 字）`,
+          });
+        }
+        for (const img of compiled.images || []) {
+          if (/\.svg(?:[?#].*)?$/i.test(String(img.src || ''))) {
+            issues.push({
+              level: 'ERROR',
+              code: 'WECHAT_SVG_UNSUPPORTED',
+              field: 'images',
+              line: img.line,
+              message: `微信公众号正文不支持 SVG 图片（${img.src}），请先转为 PNG/JPG`,
+            });
+          }
+        }
+        const wxMethod = settings.defaults.wechat?.method || 'api';
+        if (wxMethod !== 'browser' && !compiled.coverImage && (compiled.images || []).length === 0) {
+          issues.push({
+            level: 'WARN',
+            code: 'WECHAT_COVER_RECOMMENDED',
+            field: 'coverImage',
+            message: '公众号 API 模式需要封面图：未在文章内检测到封面或配图（将在文章同目录尝试回退 imgs/cover.png）',
+          });
+        }
         issues.push(...runProseComplianceChecks(compiled.body, policyCfg));
       } else if (platform === 'devto') {
         const cachedFetch = async (url, init) => {
@@ -1294,8 +1350,27 @@ export class PublishService {
         draftId = res.draftId || null;
         draftUrl = res.draftUrl || buildPlatformDraftUrl('csdn', draftId);
       } else if (job.platform === 'wechat') {
-        await runWechatAdapter({ markdownPath: sourcePath, dryRun: true });
-        draftUrl = buildPlatformDraftUrl('wechat', null);
+        const wxCfg = settings.defaults.wechat || {};
+        const adapter = new WechatDraftAdapter({
+          method: wxCfg.method || 'api',
+          theme: wxCfg.theme || 'default',
+          color: wxCfg.color || '',
+          skillDir: wxCfg.skillDir || '',
+          author: wxCfg.author || '',
+        });
+        const res = await adapter.pushDraft({
+          dryRun,
+          markdownPath: sourcePath,
+          title: compiled.title,
+          summary: compiled.briefContent,
+          coverImage: compiled.coverImage,
+          timeoutMs: Math.max(settings.timeouts.wechatsyncMs, 60_000),
+          signal,
+          execImpl: this.wechatExecImpl,
+          onBeforeRequest: () => (!dryRun ? this.store.renewJobLease(job.job_id, 30_000) : null),
+        });
+        draftId = res.draftId || null;
+        draftUrl = res.draftUrl || buildPlatformDraftUrl('wechat', draftId);
       } else if (job.platform === 'devto') {
         if (dryRun) {
           draftUrl = buildPlatformDraftUrl('devto', draftId);
