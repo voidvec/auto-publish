@@ -146,7 +146,13 @@ export function buildExternalWechatCommand(options = {}) {
     if (options.title) scriptArgs.push('--title', String(options.title));
     if (options.summary) scriptArgs.push('--summary', String(options.summary));
     if (options.author) scriptArgs.push('--author', String(options.author));
-    if (options.coverImage) scriptArgs.push('--cover', String(options.coverImage));
+    if (options.coverImage) {
+      const rawCover = String(options.coverImage).trim();
+      const resolvedCover = /^https?:\/\//i.test(rawCover)
+        ? rawCover
+        : path.resolve(path.dirname(resolvedMd), rawCover);
+      scriptArgs.push('--cover', resolvedCover);
+    }
     if (options.sourceUrl) scriptArgs.push('--source-url', String(options.sourceUrl));
     if (options.account) scriptArgs.push('--account', String(options.account));
     if (options.noCite) scriptArgs.push('--no-cite');

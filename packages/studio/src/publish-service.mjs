@@ -198,6 +198,78 @@ async function filterJuejinWhitelistedTags(rawTags, categoryName, taxonomyPath, 
   return { tags: kept.slice(0, maxTags), dropped, clamped: kept.slice(maxTags) };
 }
 
+const COVER_IMAGE_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif']);
+const COVER_SUBDIRS = ['imgs', 'images', 'assets', 'img', 'covers', 'cover'];
+
+function isWithinDir(targetPath, rootDir) {
+  if (!rootDir) return true;
+  const rel = path.relative(path.resolve(rootDir), path.resolve(targetPath));
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+async function scanCandidateCoverImages(sourcePath, sourceRoot, bodyImages = []) {
+  const articleDir = path.dirname(path.resolve(sourcePath));
+  const rootResolved = sourceRoot ? path.resolve(sourceRoot) : articleDir;
+  const dirsToScan = [articleDir];
+  for (const sub of COVER_SUBDIRS) {
+    dirsToScan.push(path.join(articleDir, sub));
+  }
+  const parentDir = path.dirname(articleDir);
+  if (parentDir !== articleDir && isWithinDir(parentDir, rootResolved)) {
+    for (const sub of COVER_SUBDIRS) {
+      const candidateDir = path.join(parentDir, sub);
+      if (isWithinDir(candidateDir, rootResolved)) dirsToScan.push(candidateDir);
+    }
+  }
+
+  const seen = new Set();
+  const results = [];
+  const pushCandidate = async (absPath, priority) => {
+    const resolved = path.resolve(absPath);
+    if (!isWithinDir(resolved, rootResolved)) return;
+    const ext = path.extname(resolved).toLowerCase();
+    if (!COVER_IMAGE_EXTS.has(ext)) return;
+    const relPosix = path.relative(articleDir, resolved).split(path.sep).join('/');
+    if (!relPosix || seen.has(relPosix)) return;
+    try {
+      const st = await fs.stat(resolved);
+      if (!st.isFile() || st.size <= 0) return;
+      seen.add(relPosix);
+      results.push({
+        relPath: relPosix,
+        fileName: path.basename(resolved),
+        sizeBytes: st.size,
+        priority,
+      });
+    } catch {
+      // ignore unreadable entries
+    }
+  };
+
+  for (const img of bodyImages || []) {
+    if (img?.isLocal && img?.src) {
+      await pushCandidate(path.resolve(articleDir, img.src), 0);
+    }
+  }
+
+  for (let i = 0; i < dirsToScan.length; i += 1) {
+    const dir = dirsToScan[i];
+    let entries;
+    try {
+      entries = await fs.readdir(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const ent of entries) {
+      if (!ent.isFile()) continue;
+      await pushCandidate(path.join(dir, ent.name), i === 0 ? 1 : 2);
+    }
+  }
+
+  results.sort((a, b) => a.priority - b.priority || a.relPath.localeCompare(b.relPath));
+  return results.slice(0, 50).map(({ relPath, fileName, sizeBytes }) => ({ relPath, fileName, sizeBytes }));
+}
+
 export class PublishService {
   constructor(options = {}) {
     this.store = options.store || new SqliteStore(options.dbPath || undefined);
@@ -508,6 +580,11 @@ export class PublishService {
       overridesByPlatform[p] = ov;
       recordsByPlatform[p] = this.store.getRecord(p, sourceKey);
     }
+    const candidateCovers = await scanCandidateCoverImages(
+      resolved.sourcePath,
+      resolved.source.root,
+      article.images || []
+    );
     return {
       sourceId: resolved.source.id,
       sourceName: resolved.source.name,
@@ -515,6 +592,7 @@ export class PublishService {
       sourcePath: resolved.sourcePath,
       fileName: path.basename(resolved.sourcePath),
       recommendedPlatforms,
+      candidateCovers,
       parsed: {
         title: article.title,
         category: article.category,
@@ -531,6 +609,32 @@ export class PublishService {
       },
       overridesByPlatform,
       recordsByPlatform,
+    };
+  }
+
+  async resolveCoverPreviewFile(sourceKey, relPath) {
+    const rawRel = String(relPath || '').trim();
+    if (!rawRel || /^https?:\/\//i.test(rawRel)) {
+      throw new PublishCoreError('无效的本地封面图路径', { exitCode: EXIT_CODES.ERROR });
+    }
+    const { sources } = await this.getSources();
+    const resolved = await resolveArticleBySourceKey(sources, sourceKey);
+    if (!resolved) {
+      throw new PublishCoreError(`未找到稿件：${sourceKey}`, { exitCode: EXIT_CODES.ERROR });
+    }
+    const allowedRoots = sources.map((s) => s.root).filter(Boolean);
+    const absPath = path.resolve(path.dirname(resolved.sourcePath), rawRel);
+    const info = await assertSafeImageFile(absPath, allowedRoots);
+    const mimeMap = {
+      png: 'image/png',
+      jpeg: 'image/jpeg',
+      jpg: 'image/jpeg',
+      gif: 'image/gif',
+      webp: 'image/webp',
+    };
+    return {
+      absPath: info.realPath || absPath,
+      contentType: mimeMap[info.format] || 'application/octet-stream',
     };
   }
 

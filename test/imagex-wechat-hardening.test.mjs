@@ -174,3 +174,86 @@ test('Hardening-2: 微信公众号预检拦截伪造魔数封面图 + pub wechat
     await safeRm(dir);
   }
 });
+
+test('Hardening-3: 发布页候选封面图扫描、沙盒预览校验、覆写消除微信缺图告警与相对路径解析', async () => {
+  const { buildExternalWechatCommand } = await import('../packages/wechat-adapter/src/index.mjs');
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'ap-cover-picker-'));
+  const articlesDir = path.join(dir, 'articles');
+  await fs.mkdir(articlesDir, { recursive: true });
+  // Minimal valid JPEG SOI + APP0 header
+  const validJpg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0xff, 0xd9]);
+  const coverPath = path.join(articlesDir, 'my-custom-banner.jpg');
+  await fs.writeFile(coverPath, validJpg);
+
+  const mdPath = path.join(articlesDir, 'ch01-article.md');
+  await fs.writeFile(mdPath, '# 微信封面选择测试\n\n正文没有任何图片。\n', 'utf8');
+
+  const sourcesPath = path.join(dir, 'sources.json');
+  await fs.writeFile(
+    sourcesPath,
+    JSON.stringify({ sources: [{ id: 'local', name: 'Local', root: articlesDir }] }),
+    'utf8'
+  );
+
+  const store = new SqliteStore(path.join(dir, 'studio.sqlite'));
+  const service = new PublishService({
+    store,
+    sourcesConfigPath: sourcesPath,
+    policiesDir: path.resolve(process.cwd(), 'policies'),
+  });
+
+  try {
+    const detail = await service.getArticleDetail('local:ch01-article.md');
+    assert.ok(
+      detail.candidateCovers.some((c) => c.relPath === 'my-custom-banner.jpg'),
+      '应自动扫描到文章同目录不同名的 .jpg 封面图'
+    );
+
+    const resolvedPreview = await service.resolveCoverPreviewFile('local:ch01-article.md', 'my-custom-banner.jpg');
+    assert.equal(resolvedPreview.contentType, 'image/jpeg');
+
+    await assert.rejects(
+      () => service.resolveCoverPreviewFile('local:ch01-article.md', '../outside.jpg'),
+      /逃逸|越界|不存在|不存在于|not found|ENOENT/i
+    );
+
+    const pvWithoutCover = await service.previewDraft({
+      sourceKey: 'local:ch01-article.md',
+      platforms: ['wechat'],
+    });
+    assert.ok(pvWithoutCover.platforms.wechat.warnings.some((w) => w.code === 'WECHAT_COVER_RECOMMENDED'));
+
+    const pvWithCover = await service.previewDraft({
+      sourceKey: 'local:ch01-article.md',
+      platforms: ['wechat'],
+      overridesByPlatform: { wechat: { coverImage: 'my-custom-banner.jpg' } },
+    });
+    assert.equal(pvWithCover.platforms.wechat.ok, true);
+    assert.equal(
+      pvWithCover.platforms.wechat.warnings.some((w) => w.code === 'WECHAT_COVER_RECOMMENDED'),
+      false,
+      '选择封面图后不应再出现缺少封面图告警'
+    );
+
+    const fakeSkillDir = path.join(dir, 'baoyu-post-to-wechat');
+    await fs.mkdir(path.join(fakeSkillDir, 'scripts'), { recursive: true });
+    await fs.writeFile(path.join(fakeSkillDir, 'scripts', 'wechat-api.ts'), '// stub', 'utf8');
+    const cmd = buildExternalWechatCommand({
+      markdownPath: mdPath,
+      coverImage: 'my-custom-banner.jpg',
+      skillDir: fakeSkillDir,
+      method: 'api',
+      dryRun: false,
+    });
+    const coverFlagIdx = cmd.args.indexOf('--cover');
+    assert.ok(coverFlagIdx > 0);
+    assert.equal(
+      path.resolve(cmd.args[coverFlagIdx + 1]),
+      path.resolve(coverPath),
+      '--cover 必须基于文章目录解析为绝对路径'
+    );
+  } finally {
+    try { service.close(); } catch { /* closed */ }
+    await safeRm(dir);
+  }
+});

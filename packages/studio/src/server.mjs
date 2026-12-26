@@ -158,6 +158,20 @@ export function createStudioServer(options = {}) {
           return;
         }
 
+        if (method === 'GET' && url.pathname === '/api/articles/cover-preview') {
+          const sourceKey = url.searchParams.get('sourceKey') || '';
+          const relPath = url.searchParams.get('path') || '';
+          const fileInfo = await service.resolveCoverPreviewFile(sourceKey, relPath);
+          const buf = await fs.readFile(fileInfo.absPath);
+          res.writeHead(200, {
+            'Content-Type': fileInfo.contentType,
+            'Cache-Control': 'no-store',
+            'X-Content-Type-Options': 'nosniff',
+          });
+          res.end(buf);
+          return;
+        }
+
         if (method === 'PUT' && url.pathname === '/api/overrides') {
           const body = await readJsonBody(req);
           const saved = service.saveArticleOverrides(body.platform, body.sourceKey, body.overrides || {});

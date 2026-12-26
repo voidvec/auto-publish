@@ -431,6 +431,52 @@ function togglePlatform(p) {
   state.lastPreview = null;
 }
 
+function formatBytesKb(bytes) {
+  const n = Number(bytes || 0);
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${Math.round(n / 1024)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function updateCoverPreviewUi(val) {
+  const img = document.getElementById('ov-cover-preview');
+  if (!img) return;
+  const v = String(val || '').trim();
+  if (!v) {
+    img.style.display = 'none';
+    img.removeAttribute('src');
+    return;
+  }
+  if (/^https?:\/\//i.test(v)) {
+    img.src = v;
+  } else {
+    img.src = `/api/articles/cover-preview?sourceKey=${encodeURIComponent(state.selectedKey || '')}&path=${encodeURIComponent(v)}`;
+  }
+  img.style.display = 'block';
+}
+
+function onCoverSelectChange() {
+  const sel = document.getElementById('ov-cover-select');
+  const input = document.getElementById('ov-cover');
+  if (!sel || !input) return;
+  input.value = sel.value;
+  state.lastPreview = null;
+  updateCoverPreviewUi(sel.value);
+}
+
+function onCoverInputChange() {
+  const sel = document.getElementById('ov-cover-select');
+  const input = document.getElementById('ov-cover');
+  if (!input) return;
+  const val = input.value.trim();
+  if (sel) {
+    const match = [...sel.options].some((o) => o.value === val);
+    sel.value = match ? val : '';
+  }
+  state.lastPreview = null;
+  updateCoverPreviewUi(val);
+}
+
 function collectOverrides() {
   const parsed = state.detail?.parsed || {};
   const title = document.getElementById('ov-title')?.value?.trim() || '';
@@ -438,6 +484,7 @@ function collectOverrides() {
   const tags = document.getElementById('ov-tags')?.value?.trim() || '';
   const devtoTags = document.getElementById('ov-devto-tags')?.value?.trim() || '';
   const brief = document.getElementById('ov-brief')?.value?.trim() || '';
+  const coverImage = document.getElementById('ov-cover')?.value?.trim() || '';
   const canonicalUrl = document.getElementById('ov-canonical')?.value?.trim() || '';
   const series = document.getElementById('ov-series')?.value?.trim() || '';
   const aiDisclosureLevel = document.getElementById('ov-devto-ai')?.value || '';
@@ -448,6 +495,7 @@ function collectOverrides() {
     out[p] = {};
     if (title && title !== (parsed.title || '')) out[p].title = title;
     if (brief && brief !== (parsed.briefContent || '')) out[p].brief = brief;
+    if (coverImage && coverImage !== (parsed.coverImage || '')) out[p].coverImage = coverImage;
     if (p === 'devto') {
       if (devtoTags && devtoTags !== defaultAsciiTags) out[p].tags = devtoTags;
       if (canonicalUrl && canonicalUrl !== (parsed.canonicalUrl || '')) out[p].canonicalUrl = canonicalUrl;
@@ -493,10 +541,17 @@ function renderWorkbench() {
   const d = state.detail;
   if (!d) return;
   const juejinOv = d.overridesByPlatform?.juejin || {};
+  const wechatOv = d.overridesByPlatform?.wechat || {};
   const devtoOv = d.overridesByPlatform?.devto || {};
   const initTags = Array.isArray(juejinOv.tags) ? juejinOv.tags.join(',') : (juejinOv.tags || (d.parsed.tags || []).join(','));
   const asciiParsedTags = (d.parsed.tags || []).filter((t) => /^[a-zA-Z0-9+#.\s/_-]+$/.test(String(t))).join(',');
   const initDevtoTags = Array.isArray(devtoOv.tags) ? devtoOv.tags.join(',') : (devtoOv.tags || asciiParsedTags);
+  const initCover = wechatOv.coverImage || juejinOv.coverImage || devtoOv.coverImage || d.parsed.coverImage || '';
+  const candidates = Array.isArray(d.candidateCovers) ? d.candidateCovers : [];
+  const coverOptionsHtml = [
+    `<option value="">自动检测（原稿封面 / 正文首图 / imgs/cover.png）</option>`,
+    ...candidates.map((c) => `<option value="${esc(c.relPath)}" ${initCover === c.relPath ? 'selected' : ''}>${esc(c.relPath)} (${formatBytesKb(c.sizeBytes)})</option>`),
+  ].join('');
   const platformsHtml = ['juejin', 'zhihu', 'csdn', 'wechat', 'devto'].map((p) => {
     const info = state.platformsInfo[p] || {};
     const locked = info.lock?.status === 'LOCKED';
@@ -539,6 +594,14 @@ function renderWorkbench() {
             <option value="fully_autonomous" ${(devtoOv.aiDisclosureLevel || d.parsed.aiDisclosureLevel) === 'fully_autonomous' ? 'selected' : ''}>fully_autonomous（全自动）</option>
           </select>
         </div>
+        <div class="field" style="grid-column:1 / -1;">
+          <label>封面图（公众号 API / 掘金 / Dev.to，支持同目录图片选择或手动填路径/URL，共发现 ${candidates.length} 张候选图）</label>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <select id="ov-cover-select" onchange="onCoverSelectChange()">${coverOptionsHtml}</select>
+            <input id="ov-cover" value="${esc(initCover)}" oninput="onCoverInputChange()" placeholder="相对路径（如 cover.jpg / imgs/banner.png）或 https://..." />
+          </div>
+          <img id="ov-cover-preview" alt="封面图预览" style="display:none;margin-top:8px;max-height:140px;max-width:320px;border-radius:8px;border:1px solid var(--border);object-fit:cover;" />
+        </div>
       </div>
     </details>
 
@@ -552,6 +615,7 @@ function renderWorkbench() {
 
     <div id="result-area" class="job-list"></div>
   `;
+  updateCoverPreviewUi(initCover);
 }
 
 async function runPreview() {
@@ -559,9 +623,7 @@ async function runPreview() {
   if (platforms.length === 0) return alert('请至少选择一个目标平台');
   const overridesByPlatform = collectOverrides();
   for (const p of platforms) {
-    if (Object.keys(overridesByPlatform[p] || {}).length > 0) {
-      await api('/api/overrides', { method: 'PUT', body: JSON.stringify({ platform: p, sourceKey: state.selectedKey, overrides: overridesByPlatform[p] }) });
-    }
+    await api('/api/overrides', { method: 'PUT', body: JSON.stringify({ platform: p, sourceKey: state.selectedKey, overrides: overridesByPlatform[p] || {} }) });
   }
   const res = await api('/api/preview', {
     method: 'POST',
