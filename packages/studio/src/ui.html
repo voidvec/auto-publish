@@ -116,6 +116,7 @@
     <div class="tabs">
       <button class="tab-btn active" id="tab-publish" onclick="switchTab('publish')">发布草稿</button>
       <button class="tab-btn" id="tab-records" onclick="switchTab('records')">发版记录</button>
+      <button class="tab-btn" id="tab-logs" onclick="switchTab('logs')">运行日志</button>
       <button class="tab-btn" id="tab-settings" onclick="switchTab('settings')">设置</button>
     </div>
   </header>
@@ -165,6 +166,35 @@
       </table>
     </section>
 
+    <section id="view-logs" class="card hidden">
+      <div class="section-title">
+        <span>运行与排查日志（已自动脱敏，实时读取 SQLite audit_logs）</span>
+        <div class="row">
+          <select id="log-platform-filter" class="btn sm" onchange="loadAuditLogs()">
+            <option value="">全部平台</option>
+            <option value="juejin">掘金</option>
+            <option value="zhihu">知乎</option>
+            <option value="csdn">CSDN</option>
+            <option value="wechat">公众号</option>
+          </select>
+          <button class="btn sm" onclick="loadAuditLogs()">刷新</button>
+        </div>
+      </div>
+      <table>
+        <thead>
+          <tr>
+            <th style="width:155px;">时间</th>
+            <th style="width:80px;">平台</th>
+            <th style="width:130px;">阶段</th>
+            <th style="width:70px;">退出码</th>
+            <th style="width:80px;">耗时</th>
+            <th>脱敏详情</th>
+          </tr>
+        </thead>
+        <tbody id="logs-tbody"><tr><td colspan="6" class="muted">加载中...</td></tr></tbody>
+      </table>
+    </section>
+
     <section id="view-settings" class="stack hidden">
       <div class="card">
         <div class="section-title">
@@ -176,7 +206,16 @@
 
       <div class="card">
         <div class="section-title"><span>2. 浏览器与缓存路径</span></div>
-        <div class="override-grid">
+        <div style="margin-bottom:12px;padding:10px 12px;background:#f8fafc;border:1px solid var(--border);border-radius:8px;">
+          <label class="row" style="cursor:pointer;font-weight:600;">
+            <input type="checkbox" id="set-use-isolated-chrome" onchange="onToggleIsolatedChrome()" />
+            <span>使用独立隔离 Chrome 浏览器（关闭则全部统一走当前日常浏览器）</span>
+          </label>
+          <div class="muted" style="margin-top:4px;">
+            提示：文章同步助手仅监听本机 9527 端口，请确保<strong>只在一个浏览器</strong>里开启「同步桥接」开关，避免日常浏览器与独立浏览器抢连导致 WECHATSYNC_TOKEN 不匹配。
+          </div>
+        </div>
+        <div id="isolated-chrome-fields" class="override-grid hidden" style="margin-bottom:10px;">
           <div class="field">
             <label>独立 Chrome 路径（留空则自动检测本机 Chrome）</label>
             <div class="row">
@@ -189,12 +228,15 @@
             <label>独立 Chrome Profile 隔离目录（--user-data-dir）</label>
             <input id="set-chrome-profile" />
           </div>
+        </div>
+        <div class="override-grid">
           <div class="field">
             <label>掘金分类/标签白名单缓存路径</label>
             <div class="row">
               <input id="set-taxonomy-path" style="flex:1;" />
-              <button class="btn sm" onclick="syncTaxonomyNow()">立即刷新白名单</button>
+              <button id="btn-sync-taxonomy" class="btn sm" onclick="syncTaxonomyNow()">立即刷新白名单</button>
             </div>
+            <div id="set-taxonomy-hint" class="muted" style="margin-top:4px;"></div>
           </div>
           <div class="field">
             <label>临时编译目录（绝不修改原稿）</label>
@@ -258,8 +300,28 @@ const state = {
   lastPreview: null,
   pollTimer: null,
   settings: null,
+  useIsolatedChrome: false,
   editableSources: [],
 };
+
+function syncIsolatedChromeUi() {
+  const box = document.getElementById('isolated-chrome-fields');
+  if (box) box.classList.toggle('hidden', !state.useIsolatedChrome);
+}
+
+function onToggleIsolatedChrome() {
+  state.useIsolatedChrome = Boolean(document.getElementById('set-use-isolated-chrome')?.checked);
+  syncIsolatedChromeUi();
+}
+
+function renderPlatformLinkBtn(url, label, primary = false) {
+  if (!url) return '';
+  const cls = primary ? 'btn sm primary' : 'btn sm';
+  if (state.useIsolatedChrome) {
+    return `<button class="${cls}" onclick="openInIsolatedBrowser('${esc(url)}')">${esc(label)}（独立浏览器）</button>`;
+  }
+  return `<a class="${cls}" href="${esc(url)}" target="_blank" rel="noopener">${esc(label)}</a>`;
+}
 
 async function api(url, opts = {}) {
   const res = await fetch(url, {
@@ -268,16 +330,22 @@ async function api(url, opts = {}) {
     ...opts,
   });
   const data = await res.json();
-  if (!res.ok && !data.diagnosis) throw new Error(data.message || '请求失败');
+  if (!res.ok) {
+    const msg = data.message || data.diagnosis?.title || '请求失败';
+    const err = new Error(msg);
+    err.data = data;
+    throw err;
+  }
   return data;
 }
 
 function switchTab(tab) {
-  for (const t of ['publish', 'records', 'settings']) {
+  for (const t of ['publish', 'records', 'logs', 'settings']) {
     document.getElementById(`tab-${t}`).classList.toggle('active', tab === t);
     document.getElementById(`view-${t}`).classList.toggle('hidden', tab !== t);
   }
   if (tab === 'records') loadRecords();
+  if (tab === 'logs') loadAuditLogs();
   if (tab === 'settings') loadSettings();
 }
 
@@ -333,17 +401,19 @@ function togglePlatform(p) {
 }
 
 function collectOverrides() {
+  const parsed = state.detail?.parsed || {};
   const title = document.getElementById('ov-title')?.value?.trim() || '';
   const category = document.getElementById('ov-category')?.value?.trim() || '';
   const tags = document.getElementById('ov-tags')?.value?.trim() || '';
   const brief = document.getElementById('ov-brief')?.value?.trim() || '';
+  const defaultTags = (parsed.tags || []).join(',');
   const out = {};
   for (const p of state.selectedPlatforms) {
     out[p] = {};
-    if (title) out[p].title = title;
-    if (category) out[p].category = category;
-    if (tags) out[p].tags = tags;
-    if (brief) out[p].brief = brief;
+    if (title && title !== (parsed.title || '')) out[p].title = title;
+    if (category && category !== (parsed.category || '')) out[p].category = category;
+    if (tags && tags !== defaultTags) out[p].tags = tags;
+    if (brief && brief !== (parsed.briefContent || '')) out[p].brief = brief;
   }
   return out;
 }
@@ -355,11 +425,15 @@ function renderDiagnosisCard(diag, platform) {
   const copyHtml = diag.copyCommand
     ? `<div class="code-copy">${esc(diag.copyCommand)}</div><button class="btn sm" onclick="copyText('${esc(diag.copyCommand)}')">一键复制启动命令</button>`
     : '';
-  const helpBtn = diag.helpUrl
-    ? `<a class="btn sm" href="${esc(diag.helpUrl)}" target="_blank" rel="noopener">打开平台页面</a>`
-    : '';
+  const helpBtn = diag.helpUrl ? renderPlatformLinkBtn(diag.helpUrl, '打开平台页面', false) : '';
   const actionBtn = diag.quickAction?.type === 'probe_and_retry'
     ? `<button class="btn sm primary" onclick="unlockAndRetry('${esc(platform)}')">${esc(diag.quickAction.label)}</button>`
+    : isReconcile && state.selectedKey
+      ? `<button class="btn sm" onclick="reconcileFromWorkbench('${esc(platform)}','draft')">确认已生成（标记草稿）</button>
+         <button class="btn sm primary" onclick="reconcileFromWorkbench('${esc(platform)}','reset')">确认未生成（解锁重推）</button>`
+      : '';
+  const detailHtml = diag.detail
+    ? `<details open style="margin-top:8px;"><summary class="muted" style="cursor:pointer;">原始脱敏诊断详情</summary><div class="code-copy" style="white-space:pre-wrap;word-break:break-all;">${esc(diag.detail)}</div></details>`
     : '';
   return `
     <div class="diag-card ${isReconcile ? 'reconcile' : ''}">
@@ -368,6 +442,7 @@ function renderDiagnosisCard(diag, platform) {
       <ol class="diag-steps">${stepsHtml}</ol>
       ${copyHtml}
       <div class="row" style="margin-top:8px;">${helpBtn}${actionBtn}</div>
+      ${detailHtml}
     </div>`;
 }
 
@@ -478,9 +553,7 @@ function pollBatch(batchId) {
     const area = document.getElementById('result-area');
     area.innerHTML = (data.jobs || []).map((j) => {
       const cls = j.stage === 'DONE' ? 'ok' : j.stage === 'PENDING_RECONCILE' ? 'warn' : j.stage === 'FAILED' ? 'err' : '';
-      const openBtn = j.draft_url
-        ? `<a class="btn sm primary" href="${esc(j.draft_url)}" target="_blank" rel="noopener">打开草稿箱编辑</a>`
-        : '';
+      const openBtn = renderPlatformLinkBtn(j.draft_url, '打开草稿箱编辑', true);
       return `
         <div class="card" style="padding:12px;">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
@@ -504,6 +577,25 @@ function pollBatch(batchId) {
   state.pollTimer = setInterval(tick, 1000);
 }
 
+async function reconcileFromWorkbench(platform, resolution) {
+  if (!state.selectedKey) return;
+  try {
+    await api('/api/records/reconcile', {
+      method: 'POST',
+      body: JSON.stringify({ platform, sourceKey: state.selectedKey, resolution }),
+    });
+    if (resolution === 'reset' && state.platformsInfo[platform]?.lock?.status === 'LOCKED') {
+      await api(`/api/platforms/${encodeURIComponent(platform)}/unlock`, { method: 'POST' });
+    }
+    state.lastPreview = null;
+    await Promise.all([loadPlatforms(), loadArticles()]);
+    renderWorkbench();
+    await runPreview();
+  } catch (e) {
+    alert(`核验解锁失败：${e.message}`);
+  }
+}
+
 async function unlockAndRetry(platform) {
   const res = await api(`/api/platforms/${encodeURIComponent(platform)}/unlock`, { method: 'POST' });
   await loadPlatforms();
@@ -514,6 +606,30 @@ async function unlockAndRetry(platform) {
   }
   state.lastPreview = null;
   await runPreview();
+}
+
+async function loadAuditLogs() {
+  const platform = document.getElementById('log-platform-filter').value;
+  const res = await api(`/api/audit?limit=100${platform ? `&platform=${encodeURIComponent(platform)}` : ''}`);
+  const rows = res.logs || [];
+  const tbody = document.getElementById('logs-tbody');
+  if (rows.length === 0) {
+    tbody.innerHTML = '<tr><td colspan="6" class="muted">暂无运行日志。</td></tr>';
+    return;
+  }
+  tbody.innerHTML = rows.map((l) => {
+    const cls = l.exit_code === 0 ? 'ok' : l.exit_code === 5 ? 'warn' : 'err';
+    const dur = l.duration_ms != null ? `${l.duration_ms}ms` : '-';
+    return `
+      <tr>
+        <td class="muted">${esc((l.ts || '').replace('T', ' ').slice(0, 19))}</td>
+        <td>${esc(PLATFORM_LABELS[l.platform] || l.platform || '-')}</td>
+        <td><span class="pill ${cls}">${esc(l.stage || '-')}</span></td>
+        <td class="muted">${esc(l.exit_code ?? '-')}</td>
+        <td class="muted">${esc(dur)}</td>
+        <td style="font-family:Consolas,monospace;font-size:12px;word-break:break-all;white-space:pre-wrap;">${esc(l.message || '')}</td>
+      </tr>`;
+  }).join('');
 }
 
 async function loadRecords() {
@@ -527,9 +643,7 @@ async function loadRecords() {
   }
   tbody.innerHTML = rows.map((r) => {
     const cls = r.state === 'DRAFT' || r.state === 'PUBLISHED' ? 'ok' : r.state === 'PENDING_RECONCILE' ? 'warn' : 'err';
-    const openBtn = r.draft_url
-      ? `<a class="btn sm primary" href="${esc(r.draft_url)}" target="_blank" rel="noopener">打开草稿箱编辑</a>`
-      : '';
+    const openBtn = renderPlatformLinkBtn(r.draft_url, '打开草稿箱编辑', true);
     const reconcileBtns = r.state === 'PENDING_RECONCILE'
       ? `<button class="btn sm" onclick="doReconcile('${esc(r.platform)}','${esc(r.source_key)}','draft')">已生成(标草稿)</button>
          <button class="btn sm" onclick="doReconcile('${esc(r.platform)}','${esc(r.source_key)}','reset')">未生成(解锁)</button>`
@@ -561,6 +675,9 @@ async function loadSettings() {
   state.editableSources = (s.sources || []).map((x) => ({ ...x }));
   renderSourcesEditor();
 
+  document.getElementById('set-use-isolated-chrome').checked = Boolean(s.paths.useIsolatedChrome);
+  state.useIsolatedChrome = Boolean(s.paths.useIsolatedChrome);
+  syncIsolatedChromeUi();
   document.getElementById('set-chrome-path').value = s.paths.chromeExecutablePath || '';
   const auto = s.paths.chromeAutoDetected || {};
   document.getElementById('set-chrome-auto-hint').textContent = auto.exists
@@ -636,19 +753,64 @@ async function checkDir(idx) {
 }
 
 async function detectChromeNow() {
-  const res = await api('/api/settings/detect-chrome', { method: 'POST' });
-  const d = res.detected;
-  document.getElementById('set-chrome-auto-hint').textContent = d.exists
-    ? `自动检测命中（${d.platform}）：${d.detectedPath}`
-    : '未自动检测到 Chrome，请手动填写路径';
+  const hint = document.getElementById('set-chrome-auto-hint');
+  const input = document.getElementById('set-chrome-path');
+  hint.textContent = '正在检测本机 Chrome 路径...';
+  hint.style.color = '#64748b';
+  try {
+    const res = await api('/api/settings/detect-chrome', { method: 'POST' });
+    const d = res.detected || {};
+    const now = new Date().toLocaleTimeString();
+    if (d.exists && d.detectedPath) {
+      input.value = d.detectedPath;
+      hint.textContent = `已自动填入检测到的 Chrome 路径（${d.platform} · ${now}），请点击底部「保存设置」生效`;
+      hint.style.color = '#166534';
+    } else {
+      const checked = Array.isArray(d.candidatesChecked) && d.candidatesChecked.length
+        ? `（已检查：${d.candidatesChecked.join(' ; ')}）`
+        : '';
+      hint.textContent = `未自动检测到 Chrome（${now}），请手动填写 chrome.exe 路径${checked}`;
+      hint.style.color = '#991b1b';
+    }
+  } catch (e) {
+    hint.textContent = `检测失败：${e.message}`;
+    hint.style.color = '#991b1b';
+  }
 }
 
 async function syncTaxonomyNow() {
+  const btn = document.getElementById('btn-sync-taxonomy');
+  const hint = document.getElementById('set-taxonomy-hint');
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = '同步中...';
+  }
+  if (hint) {
+    hint.textContent = '正在从掘金拉取分类与标签白名单（约需 10~30 秒），请稍候...';
+    hint.style.color = '#2563eb';
+  }
   try {
     const res = await api('/api/settings/sync-taxonomy', { method: 'POST' });
-    alert(`白名单同步成功（分类 ${res.synced.categoriesCount} / 标签 ${res.synced.tagsCount}）`);
+    const synced = res.synced || {};
+    const now = new Date().toLocaleTimeString();
+    const okMsg = `白名单同步成功（${now}）：分类 ${synced.categoriesCount ?? 0} 个 / 标签 ${synced.tagsCount ?? 0} 个`;
+    if (hint) {
+      hint.textContent = okMsg;
+      hint.style.color = '#166534';
+    }
+    alert(okMsg);
   } catch (e) {
+    const now = new Date().toLocaleTimeString();
+    if (hint) {
+      hint.textContent = `刷新失败（${now}）：${e.message}`;
+      hint.style.color = '#991b1b';
+    }
     alert(`刷新失败：${e.message}`);
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = '立即刷新白名单';
+    }
   }
 }
 
@@ -657,6 +819,7 @@ async function saveSettings() {
   const payload = {
     sources: state.editableSources,
     paths: {
+      useIsolatedChrome: document.getElementById('set-use-isolated-chrome').checked,
       chromeExecutablePath: document.getElementById('set-chrome-path').value.trim(),
       chromeProfileDir: document.getElementById('set-chrome-profile').value.trim(),
       taxonomyPath: document.getElementById('set-taxonomy-path').value.trim(),
@@ -692,11 +855,35 @@ async function saveSettings() {
   await loadArticles();
 }
 
+async function openInIsolatedBrowser(url) {
+  try {
+    await api('/api/browser/open', {
+      method: 'POST',
+      body: JSON.stringify({ url: url || null }),
+    });
+  } catch (e) {
+    alert(`无法启动独立 Chrome：${e.message}`);
+  }
+}
+
 function copyText(text) {
   navigator.clipboard?.writeText(text).then(() => alert('已复制启动命令到剪贴板'));
 }
 
-loadPlatforms().then(loadArticles);
+async function initApp() {
+  try {
+    const res = await api('/api/settings');
+    state.settings = res.settings;
+    state.useIsolatedChrome = Boolean(res.settings?.paths?.useIsolatedChrome);
+    syncIsolatedChromeUi();
+  } catch {
+    // ignore
+  }
+  await loadPlatforms();
+  await loadArticles();
+}
+
+initApp();
 </script>
 </body>
 </html>

@@ -53,7 +53,10 @@ export function suggestCandidates(target, candidates, limit = 3) {
   return candidates
     .map((name) => {
       const lower = name.toLowerCase();
-      const bonus = lower.includes(needle) || needle.includes(lower) ? -100 : 0;
+      const matchedSubstr =
+        (needle.length >= 2 && lower.includes(needle)) ||
+        (lower.length >= 3 && needle.includes(lower));
+      const bonus = matchedSubstr ? -100 : 0;
       return { name, score: bonus + levenshtein(needle, lower) };
     })
     .sort((a, b) => a.score - b.score || a.name.localeCompare(b.name))
@@ -194,15 +197,33 @@ function extractTagItems(tagResp, categoryId) {
  * Fetch tags for a single category using Juejin's POST cursor-paginated
  * `tag_api/v1/query_tag_list` endpoint.
  */
+const DEFAULT_TAXONOMY_UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36';
+
+function buildTaxonomyHeaders(options = {}, extra = {}) {
+  const headers = {
+    Accept: 'application/json, text/plain, */*',
+    Origin: 'https://juejin.cn',
+    Referer: 'https://juejin.cn/',
+    'User-Agent': options.userAgent || DEFAULT_TAXONOMY_UA,
+    ...extra,
+  };
+  const cookie = String(options.cookie || '').trim();
+  if (cookie) headers.Cookie = cookie;
+  return headers;
+}
+
 async function fetchTagsForCategory(tagUrl, category, options = {}) {
   const limit = Math.max(1, Number(options.tagPageLimit ?? DEFAULT_TAG_PAGE_LIMIT));
   const sortType = Number(options.tagSortType ?? DEFAULT_TAG_SORT_TYPE);
   const maxPages = Math.max(1, Number(options.maxTagPages ?? DEFAULT_MAX_TAG_PAGES));
+  const pageDelayMs = Number(options.pageDelayMs ?? (options.fetchImpl ? 0 : 50));
   const seenIds = new Set();
   const collected = [];
 
   let cursor = '0';
   for (let page = 0; page < maxPages; page++) {
+    if (page > 0 && pageDelayMs > 0) await sleep(pageDelayMs);
     const body = {
       cursor: String(cursor),
       limit,
@@ -213,10 +234,9 @@ async function fetchTagsForCategory(tagUrl, category, options = {}) {
       tagUrl,
       {
         method: 'POST',
-        headers: {
-          Accept: 'application/json',
+        headers: buildTaxonomyHeaders(options, {
           'Content-Type': 'application/json',
-        },
+        }),
         body: JSON.stringify(body),
       },
       options
@@ -247,7 +267,11 @@ export async function syncTaxonomy(options = {}) {
   const concurrency = Math.max(1, Math.min(3, options.concurrency ?? 2));
   const previous = (await readJsonIfExists(lastGoodPath)) || (await readJsonIfExists(taxonomyPath));
 
-  const catResp = await fetchWithRetry(categoryUrl, { method: 'GET', headers: { Accept: 'application/json' } }, options);
+  const catResp = await fetchWithRetry(
+    categoryUrl,
+    { method: 'GET', headers: buildTaxonomyHeaders(options) },
+    options
+  );
   const categories = (Array.isArray(catResp.data) ? catResp.data : [])
     .map((c) => ({
       category_id: String(c.category_id ?? '').trim(),

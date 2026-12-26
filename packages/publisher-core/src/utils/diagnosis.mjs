@@ -87,24 +87,50 @@ export function diagnosePublishError(err, context = {}) {
   const exitCode = typeof err?.exitCode === 'number' ? err.exitCode : EXIT_CODES.ERROR;
   const rawMessage = redactSecrets(String(err?.message || err || ''));
   const helpUrl = context.draftUrl || CREATOR_URLS[platform] || null;
-  const chromeLaunchCmd = buildChromeLaunchCommand({
-    chromeExecutablePath: context.chromeExecutablePath,
-    chromeProfileDir: context.chromeProfileDir,
-  });
+  const useIsolatedChrome =
+    context.useIsolatedChrome !== undefined ? Boolean(context.useIsolatedChrome) : true;
+  const browserLabel = useIsolatedChrome ? '独立 Chrome（publish-pilot）窗口' : '当前 Chrome 浏览器';
+  const chromeLaunchCmd = useIsolatedChrome
+    ? buildChromeLaunchCommand({
+        chromeExecutablePath: context.chromeExecutablePath,
+        chromeProfileDir: context.chromeProfileDir,
+      })
+    : null;
+
+  if (code === 'WECHATSYNC_TOKEN_MISMATCH') {
+    return {
+      errorCode: code,
+      exitCode: EXIT_CODES.AUTH_FAILED,
+      severity: 'action_required',
+      title: '文章同步助手已连上，但 WECHATSYNC_TOKEN 不匹配',
+      cause: 'Chrome 中的文章同步助手已连上本地桥接，但发来的 Token 与 .env 中的 WECHATSYNC_TOKEN 不一致（常见原因：多个浏览器同时开了同步桥接导致抢连 9527 端口）。',
+      steps: [
+        '确保只在一个 Chrome 浏览器里开启文章同步助手的「同步桥接」开关',
+        '复制该浏览器里「设置 → 同步桥接」中的 Token，更新到项目根目录 .env 的 WECHATSYNC_TOKEN 并重启 Studio',
+        '回到此处点击下方按钮重测并继续（本次未发送草稿，无需核验草稿箱）',
+      ],
+      quickAction: { type: 'probe_and_retry', label: '我已核对 Token，重测并继续' },
+      copyCommand: null,
+      helpUrl,
+      detail: rawMessage,
+    };
+  }
 
   if (code === 'WECHATSYNC_BRIDGE_UNREACHABLE' || code === 'MISSING_WECHATSYNC_TOKEN') {
     return {
       errorCode: code,
       exitCode,
       severity: 'action_required',
-      title: '独立浏览器或 Wechatsync 本地桥接未就绪',
+      title: useIsolatedChrome
+        ? '独立浏览器或 Wechatsync 本地桥接未就绪'
+        : 'Chrome 文章同步助手本地桥接未就绪',
       cause:
         code === 'MISSING_WECHATSYNC_TOKEN'
           ? '未在 .env 中配置 WECHATSYNC_TOKEN。'
-          : '未检测到独立 Chrome（publish-pilot）中的 Wechatsync 扩展连接。',
+          : `未检测到${browserLabel}中的 Wechatsync 扩展连接。`,
       steps: [
-        '启动独立 Chrome（publish-pilot）窗口，确认已登录知乎/CSDN 创作者中心',
-        '打开 Wechatsync 扩展设置，确认「本地桥接」开关已开启',
+        `确认${browserLabel}已打开，且已登录知乎/CSDN 创作者中心`,
+        '打开文章同步助手扩展设置，确认「同步桥接」开关已开启',
         '确认项目根目录 .env 中的 WECHATSYNC_TOKEN 与扩展内一致（无需加引号）',
       ],
       quickAction: { type: 'probe_and_retry', label: '我已打开，重测并继续' },
@@ -122,7 +148,7 @@ export function diagnosePublishError(err, context = {}) {
       title: `${platform || '平台'}触发风控或验证码验证`,
       cause: '平台返回了验证码、滑块或 403/30003 风控拦截，系统已立即暂停该平台推送以防加重风控。',
       steps: [
-        '在独立 Chrome（publish-pilot）窗口中打开该平台创作者中心',
+        `在${browserLabel}中打开该平台创作者中心`,
         '手动完成一次登录刷新或滑块/人机验证',
         '确认页面正常后回到此处点击下方按钮恢复推送',
       ],
@@ -148,7 +174,7 @@ export function diagnosePublishError(err, context = {}) {
               '保存 .env 后点击下方按钮重测并继续',
             ]
           : [
-              '在独立 Chrome 窗口中重新登录该平台创作者中心',
+              `在${browserLabel}中重新登录该平台创作者中心`,
               '确认登录态有效后点击下方按钮重测并继续',
             ],
       quickAction: { type: 'probe_and_retry', label: '我已更新，重测并继续' },

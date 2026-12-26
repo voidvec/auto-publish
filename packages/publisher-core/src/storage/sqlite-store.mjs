@@ -119,8 +119,9 @@ CREATE TABLE IF NOT EXISTS studio_settings (
  */
 export class SqliteStore {
   constructor(dbPath = defaultSqliteDbPath()) {
-    this.isMemory = dbPath === ':memory:';
-    this.dbPath = this.isMemory ? ':memory:' : expandHome(dbPath);
+    const targetPath = dbPath || defaultSqliteDbPath();
+    this.isMemory = targetPath === ':memory:';
+    this.dbPath = this.isMemory ? ':memory:' : expandHome(targetPath);
     if (!this.isMemory) {
       fs.mkdirSync(path.dirname(this.dbPath), { recursive: true });
     }

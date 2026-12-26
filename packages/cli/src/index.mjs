@@ -50,8 +50,8 @@ export async function runPubCli(argv = process.argv.slice(2)) {
     if (platform === 'studio') {
       const portRaw = getFlagValue(rest, '--port');
       const port = portRaw ? Number(portRaw) : 4318;
-      const sourcesConfigPath = getFlagValue(rest, '--sources');
-      const dbPath = getFlagValue(rest, '--db');
+      const sourcesConfigPath = getFlagValue(rest, '--sources') || undefined;
+      const dbPath = getFlagValue(rest, '--db') || undefined;
       const studio = createStudioServer({ port, sourcesConfigPath, dbPath });
       const info = await studio.listen();
       process.stdout.write(`\nauto-publish Studio 已启动（仅监听 127.0.0.1，只读原稿）\n`);

@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { AuthError, EXIT_CODES, ReconcileRequiredError, PublishCoreError } from '../utils/errors.mjs';
 import { sha256 } from '../utils/content.mjs';
@@ -27,9 +28,44 @@ export function buildPlatformDraftUrl(platform, draftId = null) {
   return builder ? builder(draftId) : null;
 }
 
-const CAPTCHA_OR_RISK_PATTERN = /(captcha|验证码|滑块|30003|401|403|unauthorized|not logged in|未登录)/i;
-const BRIDGE_UNREACHABLE_PATTERN = /(econnrefused|not connected|bridge|websocket|9527|9528|no extension|等待扩展连接)/i;
+const TOKEN_MISMATCH_PATTERN = /(token\s*不匹配|token\s*mismatch|invalid\s*token)/i;
+const CAPTCHA_OR_RISK_PATTERN =
+  /(captcha|验证码|滑块|\b30003\b|(?:http|status|code|error)[\s:=]+(?:401|403)\b|unauthorized|not logged in|未登录)/i;
+const STRICT_RISK_ON_ZERO_EXIT = /(captcha|验证码|滑块|not logged in|未登录)/i;
+const BRIDGE_UNREACHABLE_PATTERN =
+  /(econnrefused|not connected|bridge|websocket|9527|9528|no extension|等待扩展连接)/i;
 const URL_EXTRACT_PATTERN = /https?:\/\/[^\s"'<>]+/g;
+
+export function defaultWechatsyncConfigPath() {
+  return path.join(os.homedir(), '.wechatsync', 'config.json');
+}
+
+/**
+ * Resolve Wechatsync bridge token with priority:
+ * 1. Local Wechatsync pairing file (`~/.wechatsync/config.json`, synced via `wechatsync pair`)
+ * 2. Environment variables (`WECHATSYNC_TOKEN` / `MCP_TOKEN`)
+ */
+export function resolveWechatsyncToken(options = {}) {
+  const configPath = options.configPath || defaultWechatsyncConfigPath();
+  const env = options.env || process.env;
+  try {
+    if (existsSync(configPath)) {
+      const raw = readFileSync(configPath, 'utf8');
+      const parsed = JSON.parse(raw);
+      const fileToken = String(parsed?.token || parsed?.mcpToken || parsed?.bridgeToken || '').trim();
+      if (fileToken) {
+        return { token: fileToken, source: 'wechatsync_pair_file', configPath };
+      }
+    }
+  } catch {
+    // ignore unreadable or malformed local pairing file and fall back to env
+  }
+  const envToken = String(env.WECHATSYNC_TOKEN || env.MCP_TOKEN || '').trim();
+  if (envToken) {
+    return { token: envToken, source: 'env', configPath };
+  }
+  return { token: '', source: 'none', configPath };
+}
 
 /**
  * Resolve a local JS entrypoint for `@wechatsync/cli` or `npx-cli.js` so we can spawn
@@ -160,12 +196,17 @@ export async function runWechatsyncDraft(options = {}) {
     title = '',
     content = '',
     compiledDir = path.resolve(process.cwd(), '.cache', 'compiled'),
-    token = process.env.WECHATSYNC_TOKEN || '',
+    token: explicitToken,
     timeoutMs = 45_000,
     dryRun = true,
     signal = null,
     execImpl = defaultSpawnWechatsync,
   } = options;
+  const resolvedTokenInfo =
+    explicitToken !== undefined
+      ? { token: String(explicitToken || '').trim(), source: 'explicit' }
+      : resolveWechatsyncToken();
+  const token = resolvedTokenInfo.token;
 
   if (!platform) {
     throw new PublishCoreError('Wechatsync 推送缺少 platform 参数', { exitCode: EXIT_CODES.ERROR });
@@ -201,30 +242,45 @@ export async function runWechatsyncDraft(options = {}) {
   await fs.writeFile(compiledPath, finalMarkdown, 'utf8');
 
   const invocation = resolveDirectNodeCliInvocation(compiledPath, platform);
+  const childEnv = { ...process.env, WECHATSYNC_TOKEN: String(token).trim() };
+  delete childEnv.MCP_TOKEN;
   const result = await execImpl(invocation.command, invocation.args, {
-    env: { ...process.env, WECHATSYNC_TOKEN: String(token).trim() },
+    env: childEnv,
     timeoutMs,
     signal,
   });
 
   const combined = `${result.stdout || ''}\n${result.stderr || ''}`;
-  if (CAPTCHA_OR_RISK_PATTERN.test(combined)) {
-    throw new ReconcileRequiredError(
-      `检测到 ${platform} 鉴权失效、验证码或风控拦截（AUTH_OR_CAPTCHA_REQUIRED），已立即熔断，请人工在独立浏览器接管。`,
-      { code: 'AUTH_OR_CAPTCHA_REQUIRED', exitCode: EXIT_CODES.RECONCILE_REQUIRED }
+  const combinedWithoutUrls = combined.replace(URL_EXTRACT_PATTERN, '');
+  const snippet = redactSecrets(combined.trim().slice(0, 400));
+
+  if (result.exitCode !== 0 && TOKEN_MISMATCH_PATTERN.test(combinedWithoutUrls)) {
+    throw new AuthError(
+      `Wechatsync 扩展已连接，但 Token 与环境变量 WECHATSYNC_TOKEN 不匹配（请检查是否同时在日常浏览器和独立浏览器开启了同步桥接，或更新 .env 中的 WECHATSYNC_TOKEN）。${snippet ? ` 详情：${snippet}` : ''}`,
+      { code: 'WECHATSYNC_TOKEN_MISMATCH', exitCode: EXIT_CODES.AUTH_FAILED }
     );
   }
 
-  if (result.exitCode !== 0 && BRIDGE_UNREACHABLE_PATTERN.test(combined)) {
+  if (result.exitCode !== 0 && BRIDGE_UNREACHABLE_PATTERN.test(combinedWithoutUrls)) {
     throw new ReconcileRequiredError(
-      `未检测到 ${platform} 对应的 Wechatsync 本地桥接连接，请先打开独立 Chrome（publish-pilot）并确认桥接开关已开启。`,
+      `未检测到 ${platform} 对应的 Wechatsync 本地桥接连接，请先打开独立 Chrome（publish-pilot）并确认桥接开关已开启。${snippet ? ` 详情：${snippet}` : ''}`,
       { code: 'WECHATSYNC_BRIDGE_UNREACHABLE', exitCode: EXIT_CODES.RECONCILE_REQUIRED }
+    );
+  }
+
+  if (
+    (result.exitCode !== 0 && CAPTCHA_OR_RISK_PATTERN.test(combinedWithoutUrls)) ||
+    (result.exitCode === 0 && STRICT_RISK_ON_ZERO_EXIT.test(combinedWithoutUrls))
+  ) {
+    throw new ReconcileRequiredError(
+      `检测到 ${platform} 鉴权失效、验证码或风控拦截（AUTH_OR_CAPTCHA_REQUIRED），已立即熔断，请人工在独立浏览器接管。${snippet ? ` 详情：${snippet}` : ''}`,
+      { code: 'AUTH_OR_CAPTCHA_REQUIRED', exitCode: EXIT_CODES.RECONCILE_REQUIRED }
     );
   }
 
   if (result.exitCode !== 0) {
     throw new ReconcileRequiredError(
-      `Wechatsync 推送 ${platform} 返回非零退出码 (${result.exitCode})：${redactSecrets(combined.trim().slice(0, 300))}`,
+      `Wechatsync 推送 ${platform} 返回非零退出码 (${result.exitCode})：${snippet}`,
       { code: 'WECHATSYNC_NON_ZERO_EXIT', exitCode: EXIT_CODES.RECONCILE_REQUIRED }
     );
   }

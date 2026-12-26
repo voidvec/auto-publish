@@ -275,6 +275,13 @@ export function createStudioServer(options = {}) {
           sendJson(res, 200, { ok: true, synced });
           return;
         }
+
+        if (method === 'POST' && url.pathname === '/api/browser/open') {
+          const body = await readJsonBody(req);
+          const launched = await service.launchIsolatedBrowser(body.url || null);
+          sendJson(res, 200, { ok: true, launched });
+          return;
+        }
       }
 
       sendJson(res, 404, { ok: false, error: 'NOT_FOUND', message: '接口不存在' });

@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import os from 'node:os';
@@ -17,6 +18,7 @@ import {
   loadAccountCredentials,
   probeSession,
   buildPlatformDraftUrl,
+  resolveWechatsyncToken,
   detectChromeExecutablePath,
   diagnosePublishError,
   PolicyBlockedError,
@@ -39,6 +41,31 @@ import {
 
 const SUPPORTED_PLATFORMS = ['juejin', 'zhihu', 'csdn', 'wechat'];
 const JUEJIN_PROBE_URL = 'https://api.juejin.cn/user_api/v1/user/get';
+const ALLOWED_BROWSER_HOSTS = [
+  'juejin.cn',
+  'zhihu.com',
+  'csdn.net',
+  'mp.weixin.qq.com',
+];
+
+function validateAllowedBrowserUrl(rawUrl) {
+  if (!rawUrl || !String(rawUrl).trim()) return null;
+  let parsed;
+  try {
+    parsed = new URL(String(rawUrl).trim());
+  } catch {
+    throw new PolicyBlockedError(`非法目标链接：${rawUrl}`);
+  }
+  if (parsed.protocol !== 'https:') {
+    throw new PolicyBlockedError(`仅允许打开 https 平台链接，拒绝协议：${parsed.protocol}`);
+  }
+  const host = parsed.hostname.toLowerCase();
+  const allowed = ALLOWED_BROWSER_HOSTS.some((d) => host === d || host.endsWith(`.${d}`));
+  if (!allowed) {
+    throw new PolicyBlockedError(`仅允许在独立浏览器中打开受信任创作平台域名，拒绝：${host}`);
+  }
+  return parsed.toString();
+}
 
 const DEFAULT_TIMEOUTS = Object.freeze({
   probeMs: 5_000,
@@ -97,9 +124,55 @@ async function countMarkdownFilesQuick(dirPath, maxDepth = 4, depth = 0) {
   return count;
 }
 
+async function filterJuejinWhitelistedTags(rawTags, categoryName, taxonomyPath, maxTags = 3) {
+  const input = Array.isArray(rawTags) ? rawTags.map((t) => String(t || '').trim()).filter(Boolean) : [];
+  if (input.length === 0) return { tags: [], dropped: [] };
+  let snapshot = null;
+  try {
+    const info = await loadTaxonomy(taxonomyPath);
+    snapshot = info?.snapshot || null;
+  } catch {
+    return { tags: input.slice(0, maxTags), dropped: [] };
+  }
+  if (!snapshot || !Array.isArray(snapshot.tags)) {
+    return { tags: input.slice(0, maxTags), dropped: [] };
+  }
+  const aliasMap = snapshot.alias_map || {};
+  const mapAlias = (val) => aliasMap[val] || aliasMap[val.toLowerCase()] || val;
+  const categories = snapshot.categories || [];
+  const normCat = mapAlias(String(categoryName || '').trim()).toLowerCase();
+  const matchedCat = categories.find(
+    (c) => c.category_name.toLowerCase() === normCat || c.category_id === normCat
+  );
+  const pool = matchedCat
+    ? snapshot.tags.filter((t) => t.category_id === matchedCat.category_id)
+    : snapshot.tags;
+  const byLower = new Map();
+  for (const t of pool) {
+    const k = String(t.tag_name || '').toLowerCase();
+    if (k && !byLower.has(k)) byLower.set(k, t.tag_name);
+  }
+  const kept = [];
+  const dropped = [];
+  const seen = new Set();
+  for (const raw of input) {
+    const mapped = mapAlias(raw);
+    const hit = byLower.get(mapped.toLowerCase());
+    if (hit) {
+      if (!seen.has(hit)) {
+        seen.add(hit);
+        kept.push(hit);
+      }
+    } else {
+      dropped.push(raw);
+    }
+  }
+  return { tags: kept.slice(0, maxTags), dropped };
+}
+
 export class PublishService {
   constructor(options = {}) {
-    this.store = options.store || new SqliteStore(options.dbPath);
+    this.store = options.store || new SqliteStore(options.dbPath || undefined);
     this.sourcesConfigPath = options.sourcesConfigPath || null;
     this.policiesDir = options.policiesDir || path.resolve(process.cwd(), 'policies');
     this.taxonomyPath =
@@ -108,7 +181,16 @@ export class PublishService {
       options.compiledDir || path.resolve(process.cwd(), '.cache', 'compiled');
     this.fetchImpl = options.fetchImpl || globalThis.fetch;
     this.wechatsyncExecImpl = options.wechatsyncExecImpl || undefined;
+    this.browserSpawnImpl = options.browserSpawnImpl || spawn;
     this.juejinWriterFactory = options.juejinWriterFactory || null;
+    this.logger =
+      typeof options.logger === 'function'
+        ? options.logger
+        : (line) => {
+            if (!process.env.NODE_TEST_CONTEXT) {
+              process.stderr.write(`${line}\n`);
+            }
+          };
     this.platformSemaphores = new Map(SUPPORTED_PLATFORMS.map((p) => [p, new Semaphore(1)]));
     this.activeBatches = new Map();
   }
@@ -130,6 +212,7 @@ export class PublishService {
     const savedPaths = saved.paths || {};
     const chromeAuto = detectChromeExecutablePath();
     const paths = {
+      useIsolatedChrome: Boolean(savedPaths.useIsolatedChrome),
       chromeExecutablePath: String(savedPaths.chromeExecutablePath || '').trim(),
       chromeAutoDetected: chromeAuto,
       chromeProfileDir: String(savedPaths.chromeProfileDir || defaultChromeProfileDir()).trim(),
@@ -153,7 +236,8 @@ export class PublishService {
       account: 'default',
       allowMissing: true,
     });
-    const wechatToken = (process.env.WECHATSYNC_TOKEN || '').trim();
+    const wechatTokenInfo = resolveWechatsyncToken();
+    const wechatToken = wechatTokenInfo.token;
 
     return {
       configPath,
@@ -165,10 +249,12 @@ export class PublishService {
         juejin: {
           configured: Boolean(juejinCreds.cookie || juejinCreds.token),
           preview: juejinCreds.summary().cookiePreview || juejinCreds.summary().tokenPreview,
+          source: juejinCreds.cookie || juejinCreds.token ? 'env' : 'none',
         },
         wechatsync: {
           configured: Boolean(wechatToken),
           preview: maskPreview(wechatToken),
+          source: wechatTokenInfo.source,
         },
       },
     };
@@ -190,6 +276,10 @@ export class PublishService {
       const prev = this.store.getSetting('paths', {}) || {};
       this.store.setSetting('paths', {
         ...prev,
+        useIsolatedChrome:
+          patch.paths.useIsolatedChrome !== undefined
+            ? Boolean(patch.paths.useIsolatedChrome)
+            : Boolean(prev.useIsolatedChrome),
         chromeExecutablePath: String(patch.paths.chromeExecutablePath ?? prev.chromeExecutablePath ?? '').trim(),
         chromeProfileDir: String(patch.paths.chromeProfileDir ?? prev.chromeProfileDir ?? defaultChromeProfileDir()).trim(),
         taxonomyPath: String(patch.paths.taxonomyPath ?? prev.taxonomyPath ?? this.taxonomyPath).trim(),
@@ -243,7 +333,53 @@ export class PublishService {
 
   async syncJuejinTaxonomyNow() {
     const settings = await this.getSettings();
-    return syncTaxonomy({ taxonomyPath: settings.paths.taxonomyPath });
+    const creds = await loadAccountCredentials({
+      envPrefix: 'JUEJIN',
+      account: 'default',
+      allowMissing: true,
+    });
+    return syncTaxonomy({
+      taxonomyPath: settings.paths.taxonomyPath,
+      cookie: creds.cookie || '',
+    });
+  }
+
+  async launchIsolatedBrowser(targetUrl = null) {
+    const safeUrl = validateAllowedBrowserUrl(targetUrl);
+    const settings = await this.getSettings();
+    const detected = detectChromeExecutablePath();
+    const chromePath =
+      settings.paths.chromeExecutablePath ||
+      (detected.exists ? detected.detectedPath : '');
+    if (!chromePath || !existsSync(chromePath)) {
+      throw new PublishCoreError(
+        '未找到可用的 Chrome 可执行文件，请先到「设置」页点击自动检测或手动填写 chrome.exe 路径。',
+        { code: 'CHROME_NOT_FOUND', exitCode: EXIT_CODES.ERROR }
+      );
+    }
+    const profileDir = settings.paths.chromeProfileDir || defaultChromeProfileDir();
+    await fs.mkdir(profileDir, { recursive: true });
+    const args = [`--user-data-dir=${profileDir}`, '--no-first-run'];
+    if (safeUrl) args.push(safeUrl);
+
+    const child = this.browserSpawnImpl(chromePath, args, {
+      detached: true,
+      stdio: 'ignore',
+      shell: false,
+    });
+    if (child && typeof child.unref === 'function') {
+      child.unref();
+    }
+    this.store.appendAuditLog({
+      stage: 'BROWSER_OPEN',
+      exitCode: EXIT_CODES.OK,
+      message: `已在独立 Chrome Profile 启动${safeUrl ? `：${safeUrl}` : ''}`,
+    });
+    return {
+      chromePath,
+      profileDir,
+      url: safeUrl,
+    };
   }
 
   async getSources() {
@@ -279,6 +415,7 @@ export class PublishService {
   }
 
   async getArticleDetail(sourceKey) {
+    const settings = await this.getSettings();
     const { sources } = await this.getSources();
     const resolved = await resolveArticleBySourceKey(sources, sourceKey);
     if (!resolved) {
@@ -290,10 +427,44 @@ export class PublishService {
     const article = await loadMarkdownArticle(resolved.sourcePath, {
       stripLeadingComments: true,
     });
+    const recommendedPlatforms = inferRecommendedPlatforms(
+      path.basename(resolved.sourcePath),
+      article.commentMeta?.platform || ''
+    );
+    let displayTags = article.tags;
+    if (
+      article.metadataSource !== 'frontmatter' &&
+      recommendedPlatforms.includes('juejin') &&
+      Array.isArray(article.tags) &&
+      article.tags.length > 0
+    ) {
+      const cat = article.category || settings.defaults.juejin.defaultCategory || '';
+      const filtered = await filterJuejinWhitelistedTags(
+        article.tags,
+        cat,
+        settings.paths.taxonomyPath,
+        3
+      );
+      if (filtered.tags.length > 0) {
+        displayTags = filtered.tags;
+      }
+    }
     const overridesByPlatform = {};
     const recordsByPlatform = {};
+    const rawTagsNorm = (article.tags || []).map((t) => String(t).trim().toLowerCase()).filter(Boolean).join(',');
     for (const p of SUPPORTED_PLATFORMS) {
-      overridesByPlatform[p] = this.store.getOverrides(p, sourceKey);
+      const ov = { ...(this.store.getOverrides(p, sourceKey) || {}) };
+      if (p === 'juejin' && ov.tags && article.metadataSource !== 'frontmatter') {
+        const ovArr = Array.isArray(ov.tags)
+          ? ov.tags
+          : String(ov.tags).split(/[、,，\n]+/).map((s) => s.trim()).filter(Boolean);
+        const ovNorm = ovArr.map((t) => t.toLowerCase()).join(',');
+        if (ovNorm === rawTagsNorm || ovArr.some((t) => t.toLowerCase() === 'drogon')) {
+          delete ov.tags;
+          this.store.saveOverrides(p, sourceKey, ov);
+        }
+      }
+      overridesByPlatform[p] = ov;
       recordsByPlatform[p] = this.store.getRecord(p, sourceKey);
     }
     return {
@@ -302,14 +473,11 @@ export class PublishService {
       sourceKey,
       sourcePath: resolved.sourcePath,
       fileName: path.basename(resolved.sourcePath),
-      recommendedPlatforms: inferRecommendedPlatforms(
-        path.basename(resolved.sourcePath),
-        article.commentMeta?.platform || ''
-      ),
+      recommendedPlatforms,
       parsed: {
         title: article.title,
         category: article.category,
-        tags: article.tags,
+        tags: displayTags,
         briefContent: article.briefContent,
         coverImage: article.coverImage,
         metadataSource: article.metadataSource,
@@ -365,6 +533,7 @@ export class PublishService {
             detail: redactSecrets(err.message),
             diagnosis: diagnosePublishError(err, {
               platform,
+              useIsolatedChrome: settings.paths.useIsolatedChrome,
               chromeExecutablePath: settings.paths.chromeExecutablePath,
               chromeProfileDir: settings.paths.chromeProfileDir,
             }),
@@ -382,16 +551,20 @@ export class PublishService {
     }
 
     if (platform === 'zhihu' || platform === 'csdn') {
-      const hasToken = Boolean((process.env.WECHATSYNC_TOKEN || '').trim());
-      if (!hasToken) {
+      const wsToken = resolveWechatsyncToken();
+      if (!wsToken.token) {
         return {
           platform,
           healthy: false,
           lock,
-          detail: '未检测到 WECHATSYNC_TOKEN（请写入 .env 并开启独立 Chrome 桥接）',
+          detail: settings.paths.useIsolatedChrome
+            ? '未检测到 Wechatsync Token（请运行 npx @wechatsync/cli pair 配对或写入 .env）'
+            : '未检测到 Wechatsync Token（请运行 npx @wechatsync/cli pair 与当前 Chrome 配对，或写入 .env）',
           checkedAt,
         };
       }
+      const sourceLabel =
+        wsToken.source === 'wechatsync_pair_file' ? '自动读取自本地配对文件' : '来自 .env';
       return {
         platform,
         healthy: lock.status !== PLATFORM_LOCK_STATUS.LOCKED,
@@ -399,7 +572,9 @@ export class PublishService {
         detail:
           lock.status === PLATFORM_LOCK_STATUS.LOCKED
             ? lock.reason_message
-            : 'Wechatsync Token 已就绪（需保持独立 Chrome 运行）',
+            : settings.paths.useIsolatedChrome
+              ? `Wechatsync Token 已就绪（${sourceLabel}，需保持独立 Chrome 运行）`
+              : `Wechatsync Token 已就绪（${sourceLabel}，需保持 Chrome 文章同步助手桥接开启）`,
         checkedAt,
       };
     }
@@ -450,6 +625,12 @@ export class PublishService {
     const mergedOverrides = { ...savedOverrides, ...(runtimeOverrides || {}) };
     const policyCfg = await loadPolicyConfig(this.policiesDir, platform);
 
+    const hasExplicitTagOverride = Boolean(
+      mergedOverrides.tags &&
+        (Array.isArray(mergedOverrides.tags)
+          ? mergedOverrides.tags.length > 0
+          : String(mergedOverrides.tags).trim().length > 0)
+    );
     const article = await loadMarkdownArticle(sourcePath, {
       overrides: mergedOverrides,
       stripLeadingComments:
@@ -460,12 +641,44 @@ export class PublishService {
 
     const finalCategory =
       article.category || (platform === 'juejin' ? settings.defaults.juejin.defaultCategory : '');
-    const finalTags =
+    const metadataWarnings = [...(article.metadataWarnings || [])];
+
+    let finalTags =
       article.tags.length > 0
         ? article.tags
         : platform === 'juejin' && Array.isArray(settings.defaults.juejin.defaultTags)
           ? settings.defaults.juejin.defaultTags
           : [];
+
+    if (
+      platform === 'juejin' &&
+      !hasExplicitTagOverride &&
+      article.metadataSource !== 'frontmatter'
+    ) {
+      const rawCandidateTags =
+        Array.isArray(article.commentMeta?.tags) && article.commentMeta.tags.length > 0
+          ? article.commentMeta.tags
+          : finalTags;
+      const filtered = await filterJuejinWhitelistedTags(
+        rawCandidateTags,
+        finalCategory,
+        settings.paths.taxonomyPath,
+        policyCfg.limits?.maxTagsCount || 3
+      );
+      if (filtered.dropped.length > 0) {
+        metadataWarnings.push({
+          level: 'WARN',
+          code: 'AUTO_FILTERED_NON_WHITELIST_TAGS',
+          field: 'tags',
+          message: `已自动过滤非掘金白名单标签：${filtered.dropped.join('、')}`,
+        });
+      }
+      if (filtered.tags.length > 0) {
+        finalTags = filtered.tags;
+      } else if (Array.isArray(settings.defaults.juejin.defaultTags) && settings.defaults.juejin.defaultTags.length > 0) {
+        finalTags = settings.defaults.juejin.defaultTags.slice(0, policyCfg.limits?.maxTagsCount || 3);
+      }
+    }
 
     const enableToc =
       mergedOverrides.enableToc !== undefined
@@ -493,7 +706,7 @@ export class PublishService {
       images: article.images,
       rawFingerprint: article.rawFingerprint,
       metadataSource: article.metadataSource,
-      metadataWarnings: article.metadataWarnings || [],
+      metadataWarnings,
       enableToc,
       aiDisclosure: mergedOverrides.aiDisclosure || settings.defaults.zhihu.defaultAiDisclosure || 'none',
     };
@@ -585,6 +798,7 @@ export class PublishService {
       const diagCtx = {
         platform,
         draftUrl: evalRes.record?.draft_url,
+        useIsolatedChrome: settings.paths.useIsolatedChrome,
         chromeExecutablePath: settings.paths.chromeExecutablePath,
         chromeProfileDir: settings.paths.chromeProfileDir,
       };
@@ -757,6 +971,9 @@ export class PublishService {
       );
 
       this.store.updateJob(job.job_id, { stage: 'PUSHING' });
+      this.logger(
+        `[${new Date().toISOString()}][studio][${job.platform}][PUSHING] source=${job.source_key} dryRun=${dryRun}`
+      );
       let draftId = previewItem.existingRecord?.draft_id || null;
       let draftUrl = buildPlatformDraftUrl(job.platform, draftId);
 
@@ -801,7 +1018,7 @@ export class PublishService {
           compiledDir: settings.paths.compiledDir,
           title: compiled.title,
           content: compiled.body,
-          token: process.env.WECHATSYNC_TOKEN || '',
+          token: resolveWechatsyncToken().token,
           timeoutMs: settings.timeouts.wechatsyncMs,
           signal,
           execImpl: this.wechatsyncExecImpl,
@@ -817,7 +1034,7 @@ export class PublishService {
           compiledDir: settings.paths.compiledDir,
           title: compiled.title,
           content: compiled.body,
-          token: process.env.WECHATSYNC_TOKEN || '',
+          token: resolveWechatsyncToken().token,
           timeoutMs: settings.timeouts.wechatsyncMs,
           signal,
           execImpl: this.wechatsyncExecImpl,
@@ -851,18 +1068,23 @@ export class PublishService {
         warnings: previewItem.warnings,
         finished_at: new Date().toISOString(),
       });
+      const okMsg = `${dryRun ? '[dry-run] ' : ''}草稿已写入 ${draftUrl}`;
       this.store.appendAuditLog({
         jobId: job.job_id,
         platform: job.platform,
         stage: 'DONE',
         exitCode: EXIT_CODES.OK,
         durationMs: Date.now() - startTs,
-        message: `${dryRun ? '[dry-run] ' : ''}草稿已写入 ${draftUrl}`,
+        message: okMsg,
       });
+      this.logger(
+        `[${new Date().toISOString()}][studio][${job.platform}][DONE] (${Date.now() - startTs}ms) ${redactSecrets(okMsg)}`
+      );
     } catch (err) {
       const diag = diagnosePublishError(err, {
         platform: job.platform,
         draftUrl: previewItem.existingRecord?.draft_url || buildPlatformDraftUrl(job.platform, null),
+        useIsolatedChrome: settings.paths.useIsolatedChrome,
         chromeExecutablePath: settings.paths.chromeExecutablePath,
         chromeProfileDir: settings.paths.chromeProfileDir,
       });
@@ -898,14 +1120,18 @@ export class PublishService {
         diagnosis: diag,
         finished_at: new Date().toISOString(),
       });
+      const failMsg = `${diag.errorCode}: ${diag.detail}`;
       this.store.appendAuditLog({
         jobId: job.job_id,
         platform: job.platform,
-        stage: 'FAILED',
+        stage: diag.exitCode === EXIT_CODES.RECONCILE_REQUIRED ? 'PENDING_RECONCILE' : 'FAILED',
         exitCode: diag.exitCode,
         durationMs: Date.now() - startTs,
-        message: `${diag.errorCode}: ${diag.detail}`,
+        message: failMsg,
       });
+      this.logger(
+        `[${new Date().toISOString()}][studio][${job.platform}][${diag.exitCode === EXIT_CODES.RECONCILE_REQUIRED ? 'PENDING_RECONCILE' : 'FAILED'}] (${Date.now() - startTs}ms) ${redactSecrets(failMsg)}`
+      );
     } finally {
       sem.release();
     }
