@@ -129,10 +129,31 @@ export function buildExternalWechatCommand(options = {}) {
   let runner = options.bunBin || (process.platform === 'win32' ? 'bun.exe' : 'bun');
   let prefixArgs = [];
   if (!options.bunBin && !options.execImpl) {
+    let bunFound = false;
     const probe = spawnSync(runner, ['--version'], { windowsHide: true, timeout: 2000 });
-    if (probe.error || probe.status !== 0) {
-      runner = process.platform === 'win32' ? 'npx.cmd' : 'npx';
-      prefixArgs = ['-y', 'bun'];
+    if (!probe.error && probe.status === 0) {
+      bunFound = true;
+    } else if (process.platform === 'win32') {
+      const homeBun = path.join(os.homedir(), '.bun', 'bin', 'bun.exe');
+      if (existsSync(homeBun)) {
+        runner = homeBun;
+        bunFound = true;
+      }
+    }
+    if (!bunFound) {
+      if (process.platform === 'win32') {
+        const npxCli = path.join(path.dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npx-cli.js');
+        if (existsSync(npxCli)) {
+          runner = process.execPath;
+          prefixArgs = [npxCli, '-y', 'bun'];
+        } else {
+          runner = 'npx.cmd';
+          prefixArgs = ['-y', 'bun'];
+        }
+      } else {
+        runner = 'npx';
+        prefixArgs = ['-y', 'bun'];
+      }
     }
   }
   let scriptArgs;
