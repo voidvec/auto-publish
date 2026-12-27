@@ -240,9 +240,19 @@ export async function runWechatsyncDraft(options = {}) {
   }
 
   await fs.mkdir(compiledDir, { recursive: true });
-  const finalMarkdown = title && !String(content).trimStart().startsWith('# ')
-    ? `# ${title}\n\n${content}`
-    : String(content || '');
+  const cleanTitle = String(title || '').replace(/\r?\n+/g, ' ').trim();
+  const normalizedContent = String(content || '').replace(/\r\n/g, '\n');
+  let finalMarkdown = normalizedContent;
+  if (cleanTitle) {
+    if (/^\s*#\s+[^\n]*/.test(normalizedContent)) {
+      finalMarkdown = normalizedContent.replace(/^\s*#\s+[^\n]*/, `# ${cleanTitle}`);
+    } else if (/^\s*@\[toc\]\s*\n+#\s+[^\n]*/i.test(normalizedContent)) {
+      const rest = normalizedContent.replace(/^\s*@\[toc\]\s*\n+#\s+[^\n]*\n*/i, '');
+      finalMarkdown = `# ${cleanTitle}\n\n@[toc]\n\n${rest}`;
+    } else {
+      finalMarkdown = `# ${cleanTitle}\n\n${normalizedContent}`;
+    }
+  }
   await fs.writeFile(compiledPath, finalMarkdown, 'utf8');
 
   const invocation = resolveDirectNodeCliInvocation(compiledPath, platform);
