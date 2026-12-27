@@ -914,7 +914,7 @@ function renderWorkbench() {
       <div class="subcard">
         <div class="section-title">
           <span>Hexo 源站草稿导出（绝不自动 git push）</span>
-          ${hexoRec ? `<span class="pill ok">已导出 abbrlink=${esc(hexoRec.draft_id || '-')}</span>` : '<span class="pill">未导出</span>'}
+          <span id="hexo-status-pill" class="pill ${hexoRec ? 'ok' : ''}">${hexoRec ? `已导出 abbrlink=${esc(hexoRec.draft_id || '-')}` : '未导出'}</span>
         </div>
         ${crossWarn('hexo')}
         <div class="override-grid">
@@ -1117,6 +1117,11 @@ async function exportHexoFromWorkbench() {
     const warnHtml = (r.warnings || []).length
       ? `<div class="muted" style="margin-top:6px;">提醒：${r.warnings.map((w) => esc(w.message)).join('；')}</div>`
       : '';
+    const statusPill = document.getElementById('hexo-status-pill');
+    if (statusPill) {
+      statusPill.className = 'pill ok';
+      statusPill.textContent = `已导出 abbrlink=${r.abbrlink || '-'}`;
+    }
     if (area) {
       area.innerHTML = `
         <div class="pill ok">已写入 ${esc(r.relPath)}（abbrlink="${esc(r.abbrlink)}"）</div>
@@ -1358,7 +1363,7 @@ function renderAuditLogs() {
     const cls = l.exit_code === 0 ? 'ok' : l.exit_code === 5 ? 'warn' : 'err';
     return `
       <tr>
-        <td class="muted">${esc((l.created_at || '').replace('T', ' ').slice(0, 19))}</td>
+        <td class="muted">${esc((l.ts || l.created_at || '').replace('T', ' ').slice(0, 19))}</td>
         <td>${esc(PLATFORM_LABELS[l.platform] || l.platform || '系统')}</td>
         <td><span class="pill ${cls}">${esc(l.stage)}</span></td>
         <td>${esc(l.exit_code ?? '-')}</td>
