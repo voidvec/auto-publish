@@ -286,6 +286,54 @@ export function createStudioServer(options = {}) {
           return;
         }
 
+        if (method === 'POST' && url.pathname === '/api/hexo/export') {
+          const body = await readJsonBody(req);
+          const result = await service.exportToHexoDraft({
+            sourceKey: body.sourceKey,
+            slug: body.slug || '',
+            categories: body.categories || null,
+            tags: body.tags || null,
+            disableNunjucks: body.disableNunjucks,
+            force: Boolean(body.force),
+            dryRun: Boolean(body.dryRun),
+          });
+          sendJson(res, 200, { ok: true, result });
+          return;
+        }
+
+        if (method === 'POST' && url.pathname === '/api/copypack') {
+          const body = await readJsonBody(req);
+          const result = await service.generateCopyPack({
+            sourceKey: body.sourceKey,
+            overrides: body.overrides || {},
+            verifyLive: Boolean(body.verifyLive),
+          });
+          sendJson(res, 200, { ok: true, result });
+          return;
+        }
+
+        if (method === 'POST' && url.pathname === '/api/records/register-url') {
+          const body = await readJsonBody(req);
+          const record = await service.registerManualPlatformUrl({
+            platform: body.platform,
+            sourceKey: body.sourceKey,
+            url: body.url,
+          });
+          sendJson(res, 200, { ok: true, record });
+          return;
+        }
+
+        if (method === 'POST' && url.pathname === '/api/devto/backfill-canonical') {
+          const body = await readJsonBody(req);
+          const result = await service.backfillDevtoCanonical({
+            sourceKey: body.sourceKey,
+            canonicalUrl: body.canonicalUrl || '',
+            force: Boolean(body.force),
+          });
+          sendJson(res, 200, { ok: true, result });
+          return;
+        }
+
         if (method === 'GET' && url.pathname === '/api/audit') {
           const logs = service.listAuditLogs({
             jobId: url.searchParams.get('jobId') || null,

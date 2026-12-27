@@ -1,0 +1,13 @@
+{
+  "name": "@auto-publish/hexo",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "src/index.mjs",
+  "exports": {
+    ".": "./src/index.mjs"
+  },
+  "dependencies": {
+    "@auto-publish/publisher-core": "*"
+  }
+}

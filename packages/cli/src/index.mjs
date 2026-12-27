@@ -421,6 +421,67 @@ export async function runPubCli(argv = process.argv.slice(2)) {
         store.close();
       }
     }
+    if (platform === 'hexo') {
+      const { exportHexoDraft, suggestSlugFromArticle } = await import('../../hexo/src/index.mjs');
+      const markdownPath = getFlagValue(rest, '--markdown');
+      const hexoRepoDir = getFlagValue(rest, '--hexo-repo') || process.env.HEXO_REPO_DIR || '';
+      if (!markdownPath || !hexoRepoDir) {
+        process.stderr.write(`${JSON.stringify({ ok: false, exitCode: EXIT_CODES.ERROR, message: '缺少 --markdown <file.md> 或 --hexo-repo <dir>' }, null, 2)}\n`);
+        return EXIT_CODES.ERROR;
+      }
+      const dryRun = !rest.includes('--no-dry-run');
+      const force = rest.includes('--force');
+      const article = await loadMarkdownArticle(markdownPath, { stripLeadingComments: true });
+      const slug = getFlagValue(rest, '--slug') || article.slug || suggestSlugFromArticle(article.title, path.basename(markdownPath));
+      const baseUrl = getFlagValue(rest, '--base-url') || 'https://blog.c0ding.cc';
+      const permalinkPattern = getFlagValue(rest, '--permalink') || 'posts/:abbrlink/';
+      const res = await exportHexoDraft({
+        hexoRepoDir,
+        sourceRoots: [path.dirname(path.resolve(markdownPath))],
+        blogCanonicalBaseUrl: baseUrl,
+        permalinkPattern,
+        title: article.title,
+        body: article.body,
+        categories: article.categories || [],
+        tags: article.tags || [],
+        description: article.briefContent,
+        slug,
+        abbrlink: article.abbrlink || '',
+        disableNunjucks: !rest.includes('--enable-nunjucks'),
+        force,
+        dryRun,
+        images: article.images || [],
+      });
+      process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+      return EXIT_CODES.OK;
+    }
+    if (platform === 'copypack') {
+      const { buildCopyPack } = await import('../../copypack/src/index.mjs');
+      const markdownPath = getFlagValue(rest, '--markdown');
+      if (!markdownPath) {
+        process.stderr.write(`${JSON.stringify({ ok: false, exitCode: EXIT_CODES.ERROR, message: '缺少 --markdown <file.md>' }, null, 2)}\n`);
+        return EXIT_CODES.ERROR;
+      }
+      const overrides = {};
+      const canonicalUrl = getFlagValue(rest, '--canonical-url');
+      const subreddit = getFlagValue(rest, '--subreddit');
+      const redditMode = getFlagValue(rest, '--reddit-mode');
+      const hnType = getFlagValue(rest, '--hn-type');
+      const submitUrl = getFlagValue(rest, '--submit-url');
+      if (canonicalUrl) overrides.canonicalUrl = canonicalUrl;
+      if (subreddit) overrides.subreddit = subreddit;
+      if (redditMode) overrides.redditMode = redditMode;
+      if (hnType) overrides.hnType = hnType;
+      if (submitUrl) overrides.submitUrl = submitUrl;
+      const article = await loadMarkdownArticle(markdownPath, { overrides, stripLeadingComments: true });
+      const policy = await loadPolicyConfig(path.resolve(process.cwd(), 'policies'), 'copypack');
+      const baseUrl = getFlagValue(rest, '--base-url') || 'https://blog.c0ding.cc';
+      const packs = buildCopyPack(article, { policy, blogCanonicalBaseUrl: baseUrl });
+      const onlyPlatform = getFlagValue(rest, '--platform');
+      const output = onlyPlatform && packs[onlyPlatform] ? packs[onlyPlatform] : packs;
+      process.stdout.write(`${JSON.stringify({ ok: true, packs: output }, null, 2)}\n`);
+      return EXIT_CODES.OK;
+    }
 
     process.stderr.write(`${JSON.stringify({ ok: false, exitCode: EXIT_CODES.ERROR, message: `未知平台: ${platform}（支持: ${PLATFORMS.join(', ')}）` }, null, 2)}\n`);
     return EXIT_CODES.ERROR;

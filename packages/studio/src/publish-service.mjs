@@ -48,7 +48,17 @@ import {
   validateDevtoArticle,
   prepareDevtoBody,
   normalizeDevtoTags,
+  probeCanonicalUrl,
 } from '../../devto/src/index.mjs';
+import {
+  exportHexoDraft,
+  suggestSlugFromArticle,
+} from '../../hexo/src/index.mjs';
+import {
+  PHASE_B_PLATFORMS,
+  buildCopyPack,
+  validateManualRegisteredUrl,
+} from '../../copypack/src/index.mjs';
 import {
   loadSourcesConfig,
   scanSourceArticles,
@@ -115,6 +125,12 @@ const DEFAULT_PLATFORM_DEFAULTS = Object.freeze({
     defaultSeries: '',
     defaultTags: [],
     defaultAiDisclosure: '',
+  },
+  hexo: {
+    hexoRepoDir: '',
+    blogCanonicalBaseUrl: 'https://blog.c0ding.cc',
+    permalinkPattern: 'posts/:abbrlink/',
+    disableNunjucksDefault: true,
   },
 });
 
@@ -333,6 +349,7 @@ export class PublishService {
       csdn: { ...DEFAULT_PLATFORM_DEFAULTS.csdn, ...(savedDefaults.csdn || {}) },
       wechat: { ...DEFAULT_PLATFORM_DEFAULTS.wechat, ...(savedDefaults.wechat || {}) },
       devto: { ...DEFAULT_PLATFORM_DEFAULTS.devto, ...(savedDefaults.devto || {}) },
+      hexo: { ...DEFAULT_PLATFORM_DEFAULTS.hexo, ...(savedDefaults.hexo || {}) },
     };
 
     const timeouts = { ...DEFAULT_TIMEOUTS, ...(saved.timeouts || {}) };
@@ -406,6 +423,7 @@ export class PublishService {
         csdn: { ...DEFAULT_PLATFORM_DEFAULTS.csdn, ...(prev.csdn || {}), ...(patch.defaults.csdn || {}) },
         wechat: { ...DEFAULT_PLATFORM_DEFAULTS.wechat, ...(prev.wechat || {}), ...(patch.defaults.wechat || {}) },
         devto: { ...DEFAULT_PLATFORM_DEFAULTS.devto, ...(prev.devto || {}), ...(patch.defaults.devto || {}) },
+        hexo: { ...DEFAULT_PLATFORM_DEFAULTS.hexo, ...(prev.hexo || {}), ...(patch.defaults.hexo || {}) },
       };
       this.store.setSetting('defaults', next);
     }
@@ -580,6 +598,10 @@ export class PublishService {
       overridesByPlatform[p] = ov;
       recordsByPlatform[p] = this.store.getRecord(p, sourceKey);
     }
+    for (const p of PHASE_B_PLATFORMS) {
+      overridesByPlatform[p] = this.store.getOverrides(p, sourceKey) || {};
+      recordsByPlatform[p] = this.store.getRecord(p, sourceKey);
+    }
     const candidateCovers = await scanCandidateCoverImages(
       resolved.sourcePath,
       resolved.source.root,
@@ -593,14 +615,22 @@ export class PublishService {
       fileName: path.basename(resolved.sourcePath),
       recommendedPlatforms,
       candidateCovers,
+      suggestedSlug: article.slug || suggestSlugFromArticle(article.title, path.basename(resolved.sourcePath)),
       parsed: {
         title: article.title,
         category: article.category,
+        categories: article.categories || [],
         tags: displayTags,
         briefContent: article.briefContent,
         coverImage: article.coverImage,
         canonicalUrl: article.canonicalUrl || '',
         series: article.series || '',
+        slug: article.slug || '',
+        abbrlink: article.abbrlink || '',
+        subreddit: article.subreddit || '',
+        submitUrl: article.submitUrl || '',
+        hnType: article.hnType || '',
+        redditMode: article.redditMode || '',
         aiDisclosureLevel: article.aiDisclosureLevel || '',
         metadataSource: article.metadataSource,
         rawFingerprint: article.rawFingerprint,
@@ -1708,6 +1738,214 @@ export class PublishService {
       message: `Dev.to 分页对账 ${sourceKey} -> ${res.status}`,
     });
     return res;
+  }
+
+  async exportToHexoDraft({
+    sourceKey,
+    slug = '',
+    categories = null,
+    tags = null,
+    disableNunjucks = undefined,
+    force = false,
+    dryRun = false,
+  }) {
+    const settings = await this.getSettings();
+    const { sources } = await this.getSources();
+    const resolved = await resolveArticleBySourceKey(sources, sourceKey);
+    if (!resolved) {
+      throw new PublishCoreError(`未找到文章：${sourceKey}`, { exitCode: EXIT_CODES.ERROR });
+    }
+    const hexoCfg = settings.defaults.hexo || DEFAULT_PLATFORM_DEFAULTS.hexo;
+    const savedOv = this.store.getOverrides('hexo', sourceKey) || {};
+    const article = await loadMarkdownArticle(resolved.sourcePath, {
+      overrides: savedOv,
+      stripLeadingComments: true,
+    });
+    const finalSlug = slug || savedOv.slug || article.slug || suggestSlugFromArticle(article.title, path.basename(resolved.sourcePath));
+    const finalCategories = Array.isArray(categories) && categories.length > 0
+      ? categories
+      : article.categories || [];
+    const finalTags = Array.isArray(tags) && tags.length > 0
+      ? tags
+      : article.tags || [];
+    const existingRecord = this.store.getRecord('hexo', sourceKey);
+    const res = await exportHexoDraft({
+      hexoRepoDir: hexoCfg.hexoRepoDir,
+      sourceRoots: sources.map((s) => s.root).filter(Boolean),
+      blogCanonicalBaseUrl: hexoCfg.blogCanonicalBaseUrl,
+      permalinkPattern: hexoCfg.permalinkPattern || 'posts/:abbrlink/',
+      title: article.title,
+      body: article.body,
+      categories: finalCategories,
+      tags: finalTags,
+      description: article.briefContent,
+      slug: finalSlug,
+      abbrlink: article.abbrlink || existingRecord?.draft_id || '',
+      disableNunjucks: disableNunjucks !== undefined ? Boolean(disableNunjucks) : hexoCfg.disableNunjucksDefault !== false,
+      existingRecord,
+      force: Boolean(force),
+      dryRun: Boolean(dryRun),
+      images: article.images || [],
+    });
+
+    if (!dryRun) {
+      this.store.upsertRecord({
+        platform: 'hexo',
+        source_key: sourceKey,
+        source_path: resolved.sourcePath,
+        title: article.title,
+        content_hash: res.writtenSha256,
+        state: SQLITE_STATES.DRAFT,
+        draft_id: res.abbrlink,
+        draft_url: res.canonicalUrl,
+        last_error: null,
+      });
+      this.store.appendAuditLog({
+        platform: 'hexo',
+        stage: 'HEXO_EXPORT',
+        exitCode: EXIT_CODES.OK,
+        message: `已导出 Hexo 草稿 ${res.relPath} (abbrlink=${res.abbrlink})`,
+      });
+    }
+    return res;
+  }
+
+  async generateCopyPack({ sourceKey, overrides = {}, verifyLive = false }) {
+    const settings = await this.getSettings();
+    const { sources } = await this.getSources();
+    const resolved = await resolveArticleBySourceKey(sources, sourceKey);
+    if (!resolved) {
+      throw new PublishCoreError(`未找到文章：${sourceKey}`, { exitCode: EXIT_CODES.ERROR });
+    }
+    const hexoCfg = settings.defaults.hexo || DEFAULT_PLATFORM_DEFAULTS.hexo;
+    const hexoRec = this.store.getRecord('hexo', sourceKey);
+    const devtoOv = this.store.getOverrides('devto', sourceKey) || {};
+    const article = await loadMarkdownArticle(resolved.sourcePath, {
+      overrides: { ...devtoOv, ...(overrides || {}) },
+      stripLeadingComments: true,
+    });
+    const canonicalUrl = String(
+      overrides?.canonicalUrl || article.canonicalUrl || hexoRec?.article_url || hexoRec?.draft_url || ''
+    ).trim();
+    const policy = await loadPolicyConfig(this.policiesDir, 'copypack');
+    let canonicalProbe = null;
+    if (verifyLive && canonicalUrl) {
+      canonicalProbe = await probeCanonicalUrl(canonicalUrl, article.title, {
+        fetchImpl: this.fetchImpl,
+        timeoutMs: settings.timeouts.probeMs,
+      });
+    }
+    const packs = buildCopyPack(
+      { ...article, canonicalUrl },
+      {
+        policy,
+        blogCanonicalBaseUrl: hexoCfg.blogCanonicalBaseUrl,
+        canonicalProbe,
+      }
+    );
+    return {
+      sourceKey,
+      canonicalUrl,
+      canonicalProbe,
+      packs,
+      records: {
+        hexo: hexoRec,
+        medium: this.store.getRecord('medium', sourceKey),
+        reddit: this.store.getRecord('reddit', sourceKey),
+        hn: this.store.getRecord('hn', sourceKey),
+      },
+    };
+  }
+
+  async registerManualPlatformUrl({ platform, sourceKey, url }) {
+    const settings = await this.getSettings();
+    const hexoCfg = settings.defaults.hexo || DEFAULT_PLATFORM_DEFAULTS.hexo;
+    const normalizedUrl = validateManualRegisteredUrl(platform, url, {
+      blogCanonicalBaseUrl: hexoCfg.blogCanonicalBaseUrl,
+    });
+    const { sources } = await this.getSources();
+    const resolved = await resolveArticleBySourceKey(sources, sourceKey);
+    const existing = this.store.getRecord(platform, sourceKey);
+    const record = this.store.upsertRecord({
+      platform,
+      source_key: sourceKey,
+      source_path: resolved?.sourcePath || existing?.source_path || null,
+      title: existing?.title || path.basename(resolved?.sourcePath || sourceKey),
+      content_hash: existing?.content_hash || null,
+      state: SQLITE_STATES.PUBLISHED,
+      draft_id: existing?.draft_id || null,
+      draft_url: normalizedUrl,
+      article_url: normalizedUrl,
+      last_error: null,
+    });
+    this.store.appendAuditLog({
+      platform,
+      stage: 'REGISTER_URL',
+      exitCode: EXIT_CODES.OK,
+      message: `人工登记已发布外链 (${platform})：${normalizedUrl}`,
+    });
+    return record;
+  }
+
+  async backfillDevtoCanonical({ sourceKey, canonicalUrl = '', force = false }) {
+    const settings = await this.getSettings();
+    const { sources } = await this.getSources();
+    const resolved = await resolveArticleBySourceKey(sources, sourceKey);
+    if (!resolved) {
+      throw new PublishCoreError(`未找到文章：${sourceKey}`, { exitCode: EXIT_CODES.ERROR });
+    }
+    const hexoCfg = settings.defaults.hexo || DEFAULT_PLATFORM_DEFAULTS.hexo;
+    const hexoRec = this.store.getRecord('hexo', sourceKey);
+    const targetCanonical = String(canonicalUrl || hexoRec?.article_url || hexoRec?.draft_url || '').trim();
+    if (!targetCanonical) {
+      throw new PolicyBlockedError('缺少要回填的 Hexo Canonical URL，请先导出 Hexo 草稿或手动填写');
+    }
+    const validatedUrl = validateManualRegisteredUrl('hexo', targetCanonical, {
+      blogCanonicalBaseUrl: hexoCfg.blogCanonicalBaseUrl,
+    });
+
+    const article = await loadMarkdownArticle(resolved.sourcePath, { stripLeadingComments: true });
+    const probe = await probeCanonicalUrl(validatedUrl, article.title, {
+      fetchImpl: this.fetchImpl,
+      timeoutMs: settings.timeouts.probeMs,
+    });
+    if (!probe.ok && !force) {
+      throw new PolicyBlockedError(
+        `Canonical 活性探针未通过（${probe.message}），已阻止将尚未上线的链接回填到 Dev.to；请确认博客已部署上线，或勾选强制回填`,
+        [{ level: 'ERROR', code: probe.reason || 'CANONICAL_PROBE_FAILED', field: 'canonicalUrl', message: probe.message }]
+      );
+    }
+
+    const prevOv = this.store.getOverrides('devto', sourceKey) || {};
+    this.store.saveOverrides('devto', sourceKey, { ...prevOv, canonicalUrl: validatedUrl });
+
+    const devtoRec = this.store.getRecord('devto', sourceKey);
+    let patched = null;
+    if (devtoRec?.draft_id) {
+      const writer = this.devtoWriterFactory
+        ? this.devtoWriterFactory()
+        : new DevtoDraftWriter({
+            apiKey: process.env.DEVTO_API_KEY,
+            fetchImpl: this.fetchImpl,
+            probeTimeoutMs: settings.timeouts.probeMs,
+            writeTimeoutMs: settings.timeouts.juejinWriteMs,
+          });
+      patched = await writer.patchCanonicalUrl(devtoRec.draft_id, validatedUrl);
+      this.store.appendAuditLog({
+        platform: 'devto',
+        stage: 'CANONICAL_BACKFILL',
+        exitCode: EXIT_CODES.OK,
+        message: `已将 Hexo Canonical URL 回填到 Dev.to (id=${devtoRec.draft_id})：${validatedUrl}`,
+      });
+    }
+    return {
+      ok: true,
+      canonicalUrl: validatedUrl,
+      probe,
+      overrideSaved: true,
+      patchedRemote: Boolean(patched),
+      patched,
+    };
   }
 
   listAuditLogs(filter = {}) {

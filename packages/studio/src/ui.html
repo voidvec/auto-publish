@@ -293,6 +293,9 @@
               <option value="fully_autonomous">fully_autonomous（全自动生成）</option>
             </select>
           </div>
+          <div class="field"><label>Hexo 博客仓库目录（仅写 source/_drafts，绝不自动 git push）</label><input id="set-hexo-repo" placeholder="D:\work\development\Repos\docs\knowledge-base\blog-source" /></div>
+          <div class="field"><label>Hexo 自有博客域名（Canonical 源站）</label><input id="set-hexo-base-url" placeholder="https://blog.c0ding.cc" /></div>
+          <div class="field"><label>Hexo Permalink 模板</label><input id="set-hexo-permalink" placeholder="posts/:abbrlink/" /></div>
         </div>
         <div class="row" style="margin-top:10px;">
           <label class="row" style="cursor:pointer;"><input type="checkbox" id="set-csdn-strip" /> CSDN 默认剥离顶部 <code>&lt;!-- --&gt;</code> 审校注释</label>
@@ -321,7 +324,17 @@
   </div>
 
 <script>
-const PLATFORM_LABELS = { juejin: '稀土掘金', zhihu: '知乎', csdn: 'CSDN', wechat: '微信公众号', devto: 'Dev.to' };
+const PLATFORM_LABELS = {
+  juejin: '稀土掘金',
+  zhihu: '知乎',
+  csdn: 'CSDN',
+  wechat: '微信公众号',
+  devto: 'Dev.to',
+  hexo: 'Hexo 源站',
+  medium: 'Medium',
+  reddit: 'Reddit',
+  hn: 'Hacker News',
+};
 const state = {
   articles: [],
   platformsInfo: {},
@@ -614,6 +627,54 @@ function renderWorkbench() {
     </div>
 
     <div id="result-area" class="job-list"></div>
+
+    <details style="margin-top:18px;border-top:1px solid var(--border);padding-top:12px;">
+      <summary style="cursor:pointer;font-weight:600;">海外双车道工作流：Hexo 源站导出 → Dev.to Canonical 回填 → Medium / Reddit / HN 发布包（人工终审）</summary>
+      <div class="card" style="margin-top:10px;padding:12px;">
+        <div class="section-title" style="margin-bottom:8px;">
+          <span>1. Hexo Canonical 源站草稿导出（绝不自动 git push）</span>
+          ${d.recordsByPlatform?.hexo ? `<span class="pill ok">已导出 abbrlink=${esc(d.recordsByPlatform.hexo.draft_id || '-')}</span>` : '<span class="pill">未导出</span>'}
+        </div>
+        <div class="override-grid">
+          <div class="field"><label>Hexo 文件 Slug（小写字母/数字/连字符）</label><input id="ov-hexo-slug" value="${esc(d.suggestedSlug || '')}" /></div>
+          <div class="field"><label>预期 / 已上线 Canonical URL</label><input id="ov-hexo-canonical" value="${esc(d.recordsByPlatform?.hexo?.article_url || d.recordsByPlatform?.hexo?.draft_url || devtoOv.canonicalUrl || d.parsed.canonicalUrl || '')}" placeholder="自有博客上线后的永久链接" /></div>
+        </div>
+        <div class="row" style="margin-top:10px;">
+          <button class="btn" data-action="hexo-export">导出到 Hexo source/_drafts</button>
+          <button class="btn primary" data-action="devto-backfill">将 Hexo Canonical 回填到 Dev.to</button>
+        </div>
+        <div id="hexo-result-area" style="margin-top:8px;"></div>
+      </div>
+
+      <div class="card" style="margin-top:10px;padding:12px;">
+        <div class="section-title" style="margin-bottom:8px;">
+          <span>2. 海外半自动发布包 CopyPack（Medium / Reddit / Hacker News）</span>
+        </div>
+        <div class="override-grid">
+          <div class="field"><label>Reddit Subreddit（如 cpp / programming）</label><input id="ov-cp-subreddit" value="${esc(d.parsed.subreddit || 'cpp')}" /></div>
+          <div class="field">
+            <label>Reddit 投稿模式</label>
+            <select id="ov-cp-reddit-mode">
+              <option value="link" ${(d.parsed.redditMode || 'link') === 'link' ? 'selected' : ''}>Link Post（推荐，指向博客/仓库）</option>
+              <option value="text" ${d.parsed.redditMode === 'text' ? 'selected' : ''}>Text Post（自动转 4 空格缩进代码块）</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>Hacker News 投稿类型</label>
+            <select id="ov-cp-hn-type">
+              <option value="story" ${(d.parsed.hnType || 'story') === 'story' ? 'selected' : ''}>HN Story（技术博客，禁加 Show HN 前缀）</option>
+              <option value="show_hn" ${d.parsed.hnType === 'show_hn' ? 'selected' : ''}>Show HN（仅限可运行项目/仓库，<=80字符）</option>
+            </select>
+          </div>
+          <div class="field"><label>独立投稿链接（可选，留空沿用 Canonical）</label><input id="ov-cp-submit-url" value="${esc(d.parsed.submitUrl || '')}" placeholder="开源仓库或 Demo 链接" /></div>
+        </div>
+        <div class="row" style="margin-top:10px;">
+          <button class="btn primary" data-action="copypack-build">生成 / 刷新 CopyPack</button>
+          <label class="row" style="cursor:pointer;"><input type="checkbox" id="ov-cp-verify-live" /> 同时在线校验 Canonical 探针</label>
+        </div>
+        <div id="copypack-area" class="job-list" style="margin-top:10px;"></div>
+      </div>
+    </details>
   `;
   updateCoverPreviewUi(initCover);
 }
@@ -862,6 +923,9 @@ async function loadSettings() {
   document.getElementById('set-devto-series').value = s.defaults.devto?.defaultSeries || '';
   document.getElementById('set-devto-tags').value = (s.defaults.devto?.defaultTags || []).join(',');
   document.getElementById('set-devto-ai').value = s.defaults.devto?.defaultAiDisclosure || '';
+  document.getElementById('set-hexo-repo').value = s.defaults.hexo?.hexoRepoDir || '';
+  document.getElementById('set-hexo-base-url').value = s.defaults.hexo?.blogCanonicalBaseUrl || '';
+  document.getElementById('set-hexo-permalink').value = s.defaults.hexo?.permalinkPattern || 'posts/:abbrlink/';
 
   document.getElementById('set-to-probe').value = s.timeouts.probeMs;
   document.getElementById('set-to-juejin').value = s.timeouts.juejinWriteMs;
@@ -1017,6 +1081,11 @@ async function saveSettings() {
         defaultTags: splitCsv(document.getElementById('set-devto-tags').value),
         defaultAiDisclosure: document.getElementById('set-devto-ai').value,
       },
+      hexo: {
+        hexoRepoDir: document.getElementById('set-hexo-repo').value.trim(),
+        blogCanonicalBaseUrl: document.getElementById('set-hexo-base-url').value.trim(),
+        permalinkPattern: document.getElementById('set-hexo-permalink').value.trim() || 'posts/:abbrlink/',
+      },
     },
     timeouts: {
       probeMs: Number(document.getElementById('set-to-probe').value),
@@ -1045,6 +1114,129 @@ function copyText(text) {
   navigator.clipboard?.writeText(text).then(() => alert('已复制启动命令到剪贴板'));
 }
 
+async function exportHexoFromWorkbench() {
+  const area = document.getElementById('hexo-result-area');
+  const slug = document.getElementById('ov-hexo-slug')?.value?.trim() || '';
+  if (area) area.textContent = '正在导出 Hexo 草稿...';
+  try {
+    const res = await api('/api/hexo/export', {
+      method: 'POST',
+      body: JSON.stringify({ sourceKey: state.selectedKey, slug }),
+    });
+    const r = res.result || {};
+    const canonicalInput = document.getElementById('ov-hexo-canonical');
+    if (canonicalInput && r.canonicalUrl) canonicalInput.value = r.canonicalUrl;
+    const warnHtml = (r.warnings || []).length
+      ? `<div class="muted" style="margin-top:4px;">告警：${r.warnings.map((w) => esc(w.message)).join('；')}</div>`
+      : '';
+    if (area) {
+      area.innerHTML = `
+        <div class="pill ok">已写入 ${esc(r.relPath)}（abbrlink="${esc(r.abbrlink)}"）</div>
+        <div class="muted" style="margin-top:4px;">预览命令：<code>${esc(r.previewCommand)}</code> · ${esc(r.promoteHint)}</div>
+        ${warnHtml}`;
+    }
+  } catch (e) {
+    if (area) area.innerHTML = `<div class="pill err">导出失败：${esc(e.message)}</div>`;
+  }
+}
+
+async function backfillDevtoFromWorkbench() {
+  const area = document.getElementById('hexo-result-area');
+  const canonicalUrl = document.getElementById('ov-hexo-canonical')?.value?.trim() || '';
+  if (!canonicalUrl) return alert('请先填写或导出 Hexo Canonical URL');
+  if (!confirm(`确认将以下自有博客链接回填到 Dev.to Canonical？\n\n${canonicalUrl}`)) return;
+  if (area) area.textContent = '正在探针校验并回填 Dev.to Canonical...';
+  try {
+    const res = await api('/api/devto/backfill-canonical', {
+      method: 'POST',
+      body: JSON.stringify({ sourceKey: state.selectedKey, canonicalUrl }),
+    });
+    const r = res.result || {};
+    const ovCanon = document.getElementById('ov-canonical');
+    if (ovCanon) ovCanon.value = r.canonicalUrl || canonicalUrl;
+    if (area) {
+      area.innerHTML = `<div class="pill ok">${r.patchedRemote ? '已探针通过并回填到 Dev.to 远端文章' : '已探针通过并保存到 Dev.to 覆写（下次推草稿自动带上）'}</div>`;
+    }
+  } catch (e) {
+    if (area) area.innerHTML = `<div class="pill err">回填拦截：${esc(e.message)}</div>`;
+  }
+}
+
+async function loadCopyPackFromWorkbench() {
+  const area = document.getElementById('copypack-area');
+  if (area) area.textContent = '正在生成 CopyPack...';
+  try {
+    const overrides = {
+      canonicalUrl: document.getElementById('ov-hexo-canonical')?.value?.trim() || '',
+      subreddit: document.getElementById('ov-cp-subreddit')?.value?.trim() || 'cpp',
+      redditMode: document.getElementById('ov-cp-reddit-mode')?.value || 'link',
+      hnType: document.getElementById('ov-cp-hn-type')?.value || 'story',
+      submitUrl: document.getElementById('ov-cp-submit-url')?.value?.trim() || '',
+    };
+    const verifyLive = Boolean(document.getElementById('ov-cp-verify-live')?.checked);
+    const res = await api('/api/copypack', {
+      method: 'POST',
+      body: JSON.stringify({ sourceKey: state.selectedKey, overrides, verifyLive }),
+    });
+    const { packs, records } = res.result || {};
+    const renderPackCard = (p) => {
+      const rec = records?.[p.platform];
+      const badgeCls = rec?.state === 'PUBLISHED' ? 'ok' : p.status === 'ready_to_submit' ? 'ok' : 'warn';
+      const badgeText = rec?.state === 'PUBLISHED' ? '已登记外链' : p.status === 'ready_to_submit' ? 'ready_to_submit' : 'needs_input';
+      const errHtml = (p.errors || []).length
+        ? `<div style="color:#991b1b;margin-top:4px;">阻断：${p.errors.map((e) => esc(e.message)).join('；')}</div>`
+        : '';
+      const warnHtml = (p.warnings || []).length
+        ? `<div class="muted" style="margin-top:4px;">提醒：${p.warnings.map((w) => esc(w.message)).join('；')}</div>`
+        : '';
+      const outlineHtml = Array.isArray(p.authorCommentOutline)
+        ? `<div class="muted" style="margin-top:6px;"><strong>人工手写首评提纲（严禁复制粘贴）：</strong><ul>${p.authorCommentOutline.map((b) => `<li>${esc(b)}</li>`).join('')}</ul></div>`
+        : '';
+      const copyBtn = p.copyText
+        ? `<button class="btn sm" data-action="copy-text" data-text="${esc(p.copyText)}">复制 Reddit Markdown（4空格代码块）</button>`
+        : '';
+      const submitHref = /^https:\/\//i.test(p.submitUrl || '') ? p.submitUrl : '';
+      const submitLink = submitHref
+        ? `<a class="btn sm" href="${esc(submitHref)}" target="_blank" rel="noopener noreferrer">打开投稿页</a>`
+        : '';
+      return `
+        <div class="card" style="padding:10px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <strong>${esc(PLATFORM_LABELS[p.platform] || p.platform)}</strong>
+            <span class="pill ${badgeCls}">${esc(badgeText)}</span>
+          </div>
+          ${errHtml}${warnHtml}${outlineHtml}
+          <div class="row" style="margin-top:8px;">
+            ${submitLink}${copyBtn}
+            <input id="reg-url-${esc(p.platform)}" style="flex:1;min-width:220px;" value="${esc(rec?.article_url || '')}" placeholder="提交后粘贴已发布链接" />
+            <button class="btn sm primary" data-action="register-url" data-platform="${esc(p.platform)}">登记已发布链接</button>
+          </div>
+        </div>`;
+    };
+    if (area) {
+      area.innerHTML = [packs.medium, packs.reddit, packs.hn].filter(Boolean).map(renderPackCard).join('');
+    }
+  } catch (e) {
+    if (area) area.innerHTML = `<div class="pill err">生成失败：${esc(e.message)}</div>`;
+  }
+}
+
+async function registerExternalUrlFromCopyPack(platform) {
+  const input = document.getElementById(`reg-url-${platform}`);
+  const url = input?.value?.trim() || '';
+  if (!url) return alert('请先粘贴已发布链接');
+  try {
+    await api('/api/records/register-url', {
+      method: 'POST',
+      body: JSON.stringify({ platform, sourceKey: state.selectedKey, url }),
+    });
+    alert(`已登记 ${PLATFORM_LABELS[platform] || platform} 发布链接到统一 SQLite 台账`);
+    await loadCopyPackFromWorkbench();
+  } catch (e) {
+    alert(`登记失败：${e.message}`);
+  }
+}
+
 document.addEventListener('click', (ev) => {
   const el = ev.target?.closest?.('[data-action]');
   if (!el) return;
@@ -1057,6 +1249,10 @@ document.addEventListener('click', (ev) => {
   else if (action === 'devto-scan') doDevtoScanReconcile(el.dataset.sourceKey || '');
   else if (action === 'reconcile-rec') doReconcile(el.dataset.platform || '', el.dataset.sourceKey || '', el.dataset.resolution || '');
   else if (action === 'unbind-rec') doUnbind(el.dataset.platform || '', el.dataset.sourceKey || '');
+  else if (action === 'hexo-export') exportHexoFromWorkbench();
+  else if (action === 'devto-backfill') backfillDevtoFromWorkbench();
+  else if (action === 'copypack-build') loadCopyPackFromWorkbench();
+  else if (action === 'register-url') registerExternalUrlFromCopyPack(el.dataset.platform || '');
 });
 
 async function initApp() {

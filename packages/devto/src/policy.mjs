@@ -110,13 +110,39 @@ export async function probeCanonicalUrl(canonicalUrl, expectedTitle = '', option
     if (res.status < 200 || res.status >= 300) {
       return { ok: false, status: res.status, reason: 'HTTP_NON_2XX', message: `Canonical URL 返回 HTTP ${res.status}` };
     }
-    const html = (await res.text()).slice(0, 32_768);
-    const normTarget = canonicalUrl.replace(/\/+$/, '').toLowerCase();
+    const cfMitigated = String(res.headers?.get?.('cf-mitigated') || '').toLowerCase();
+    const rawHtml = await res.text();
+    const headEndIdx = rawHtml.search(/<\/head>/i);
+    const html = headEndIdx > 0 ? rawHtml.slice(0, Math.min(headEndIdx + 7, 131_072)) : rawHtml.slice(0, 131_072);
+
+    if (
+      cfMitigated === 'challenge' ||
+      /<title[^>]*>\s*Just a moment\.\.\.\s*<\/title>/i.test(html) ||
+      /cdn-cgi\/challenge-platform/i.test(html)
+    ) {
+      return {
+        ok: false,
+        status: res.status,
+        reason: 'CLOUDFLARE_CHALLENGE',
+        message: '目标页面触发了 Cloudflare WAF 人机验证（Medium Story Importer 等服务端抓取器可能会抓取失败）',
+      };
+    }
+
+    const normalizeComparableUrl = (u) => {
+      try {
+        const obj = new URL(u);
+        obj.hash = '';
+        return `${obj.origin.toLowerCase()}${obj.pathname.replace(/\/+$/, '') || '/'}${obj.search}`;
+      } catch {
+        return String(u || '').trim().replace(/\/+$/, '').toLowerCase();
+      }
+    };
+    const normTarget = normalizeComparableUrl(canonicalUrl);
 
     const canonicalMatch = html.match(/<link[^>]+rel=["']canonical["'][^>]+href=["']([^"']+)["']/i)
       || html.match(/<link[^>]+href=["']([^"']+)["'][^>]+rel=["']canonical["']/i);
     if (canonicalMatch) {
-      const pageCanonical = canonicalMatch[1].trim().replace(/\/+$/, '').toLowerCase();
+      const pageCanonical = normalizeComparableUrl(canonicalMatch[1].trim());
       if (pageCanonical === normTarget) {
         return { ok: true, status: res.status, matchedBy: 'rel_canonical' };
       }
@@ -126,9 +152,9 @@ export async function probeCanonicalUrl(canonicalUrl, expectedTitle = '', option
     const pageTitle = titleMatch ? titleMatch[1].replace(/\s+/g, ' ').trim().toLowerCase() : '';
     const coreWords = String(expectedTitle || '')
       .toLowerCase()
-      .split(/[^a-z0-9]+/)
-      .filter((w) => w.length >= 4)
-      .slice(0, 3);
+      .match(/[\p{L}\p{N}]{2,}/gu)
+      ?.filter((w) => w.length >= 2)
+      .slice(0, 3) || [];
 
     if (pageTitle && coreWords.length > 0 && coreWords.every((w) => pageTitle.includes(w))) {
       return { ok: true, status: res.status, matchedBy: 'page_title' };

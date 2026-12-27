@@ -247,3 +247,132 @@ export function protectDevtoLiquidProse(markdown) {
     warnings,
   };
 }
+
+const BUTTERFLY_OR_HEXO_TAG_RE = /\{%-?\s*(note|tabs|tab|btn|hideToggle|hideInline|hideBlock|label|timeline|gallery|mermaid|folding|flink)\b/gi;
+const FOREM_ONLY_TAG_RE = /\{%-?\s*(youtube|github|gist|codepen|twitter|link|details|liquid)\b/gi;
+const FOREM_EMBED_RE = /\{%-?\s*embed\s+(https?:\/\/[^\s%]+)(?:\s+[^%]*)?-?%\}/gi;
+
+function downgradeEmbedsInPlainProse(text, counters) {
+  // Preserve CommonMark multi-backtick inline code spans untouched
+  const out = [];
+  let i = 0;
+  let buf = '';
+  const flush = () => {
+    if (!buf) return;
+    const replaced = buf.replace(FOREM_EMBED_RE, (_m, rawUrl) => {
+      counters.embedCount += 1;
+      const cleanUrl = String(rawUrl || '').trim();
+      const dest = /[()\s]/.test(cleanUrl) ? `<${cleanUrl}>` : cleanUrl;
+      return `[${cleanUrl}](${dest})`;
+    });
+    for (const m of replaced.matchAll(BUTTERFLY_OR_HEXO_TAG_RE)) {
+      counters.hexoTags.add(m[1].toLowerCase());
+    }
+    for (const m of replaced.matchAll(FOREM_ONLY_TAG_RE)) {
+      counters.foremTags.add(m[1].toLowerCase());
+    }
+    out.push(replaced);
+    buf = '';
+  };
+
+  while (i < text.length) {
+    if (text[i] === '`') {
+      let tickLen = 0;
+      while (i + tickLen < text.length && text[i + tickLen] === '`') tickLen += 1;
+      const closeSeq = '`'.repeat(tickLen);
+      const closeIdx = text.indexOf(closeSeq, i + tickLen);
+      if (closeIdx !== -1) {
+        flush();
+        out.push(text.slice(i, closeIdx + tickLen));
+        i = closeIdx + tickLen;
+        continue;
+      }
+    }
+    buf += text[i];
+    i += 1;
+  }
+  flush();
+  return out.join('');
+}
+
+/**
+ * Downgrade Forem `{% embed <URL> %}` tags in plain prose to standard Markdown links for Hexo,
+ * strictly skipping fenced code blocks, 4-space indented code blocks, inline backticks, and existing `{% raw %}` blocks.
+ */
+export function downgradeForemEmbedsForHexo(markdown, options = {}) {
+  const disableNunjucks = options.disableNunjucks !== false;
+  const normalized = String(markdown || '').replace(/\r\n/g, '\n');
+  const rawSplitRe = /(\{%-?\s*raw\s*-?%\}[\s\S]*?\{%-?\s*endraw\s*-?%\})/gi;
+  const parts = normalized.split(rawSplitRe);
+  const counters = { embedCount: 0, hexoTags: new Set(), foremTags: new Set() };
+
+  const processedParts = parts.map((part, idx) => {
+    if (idx % 2 === 1) return part;
+    const lines = part.split('\n');
+    const outLines = [];
+    let inFence = false;
+    let fenceChar = '';
+    let fenceLen = 0;
+    let prevBlank = true;
+
+    for (const line of lines) {
+      const fm = line.match(/^\s*(`{3,}|~{3,})(.*)$/);
+      if (inFence) {
+        outLines.push(line);
+        if (fm && fm[1][0] === fenceChar && fm[1].length >= fenceLen && fm[2].trim() === '') {
+          inFence = false;
+        }
+        prevBlank = false;
+        continue;
+      }
+      if (fm) {
+        inFence = true;
+        fenceChar = fm[1][0];
+        fenceLen = fm[1].length;
+        outLines.push(line);
+        prevBlank = false;
+        continue;
+      }
+      // Skip 4-space / tab indented code blocks
+      if ((prevBlank || /^\s{4,}|\t/.test(outLines[outLines.length - 1] || '')) && /^(?: {4}|\t)/.test(line)) {
+        outLines.push(line);
+        continue;
+      }
+      outLines.push(downgradeEmbedsInPlainProse(line, counters));
+      prevBlank = line.trim() === '';
+    }
+    return outLines.join('\n');
+  });
+
+  const warnings = [];
+  if (counters.embedCount > 0) {
+    warnings.push({
+      level: 'WARN',
+      code: 'HEXO_EMBED_DOWNGRADED',
+      field: 'body',
+      message: `已将正文中 ${counters.embedCount} 处 Forem {% embed %} 标签降级为普通 Markdown 链接（代码块与 raw 块未改动）`,
+    });
+  }
+  if (disableNunjucks && counters.hexoTags.size > 0) {
+    warnings.push({
+      level: 'WARN',
+      code: 'HEXO_DISABLE_NUNJUCKS_TAG_PLUGIN_CONFLICT',
+      field: 'body',
+      message: `正文含 Butterfly/Hexo 标签插件（${[...counters.hexoTags].join('、')}），当前默认开启 disableNunjucks: true 会导致其原样显示；如需渲染请在单篇覆写关闭 disableNunjucks`,
+    });
+  }
+  if (!disableNunjucks && counters.foremTags.size > 0) {
+    warnings.push({
+      level: 'WARN',
+      code: 'HEXO_FOREM_TAG_UNSUPPORTED',
+      field: 'body',
+      message: `关闭 disableNunjucks 时检测到 Forem 专属标签（${[...counters.foremTags].join('、')}），Hexo 构建可能报错`,
+    });
+  }
+
+  return {
+    body: processedParts.join(''),
+    downgradedCount: counters.embedCount,
+    warnings,
+  };
+}

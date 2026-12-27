@@ -420,4 +420,27 @@ export class DevtoDraftWriter {
       published: Boolean(created?.published ?? false),
     };
   }
+
+  /**
+   * Minimal canonical_url backfill: sends ONLY `{ article: { canonical_url } }` via PUT,
+   * never modifying `published` state or overwriting `body_markdown` (safe for both drafts and published articles).
+   */
+  async patchCanonicalUrl(articleId, canonicalUrl, { signal = null, onBeforeRequest = null } = {}) {
+    if (!articleId) {
+      throw new PublishCoreError('缺少 Dev.to 文章 ID，无法回填 Canonical URL', { exitCode: EXIT_CODES.ERROR });
+    }
+    const updated = await this.sendWriteWith429Retry(
+      'PUT',
+      `${this.baseUrl}/articles/${encodeURIComponent(String(articleId))}`,
+      { article: { canonical_url: String(canonicalUrl).trim() } },
+      { signal, onBeforeRequest }
+    );
+    return {
+      action: 'patched_canonical',
+      draftId: String(updated?.id || articleId),
+      draftUrl: buildDevtoEditUrl(updated?.url),
+      canonicalUrl: String(updated?.canonical_url || canonicalUrl).trim(),
+      published: Boolean(updated?.published ?? false),
+    };
+  }
 }

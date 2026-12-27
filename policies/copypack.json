@@ -1,0 +1,40 @@
+{
+  "platform": "copypack",
+  "limits": {
+    "redditTitleMaxChars": 300,
+    "redditTitleSoftWarnChars": 120,
+    "hnTitleMaxChars": 80,
+    "redditCodeLinesSoftWarn": 30
+  },
+  "blocked_shortener_domains": [
+    "bit.ly",
+    "t.co",
+    "tinyurl.com",
+    "goo.gl",
+    "ow.ly",
+    "is.gd",
+    "buff.ly",
+    "rebrand.ly",
+    "cutt.ly",
+    "s.id"
+  ],
+  "blocked_commercial_domains": [
+    "lemonsqueezy.com",
+    "gumroad.com",
+    "leanpub.com",
+    "mbd.pub",
+    "mianbaoduo.com",
+    "afdian.com",
+    "afdian.net",
+    "xiaobot.net",
+    "paddle.com"
+  ],
+  "reddit_promo_phrases": [
+    "buy my book",
+    "use coupon",
+    "limited time discount",
+    "promo code",
+    "50% off",
+    "early bird price"
+  ]
+}

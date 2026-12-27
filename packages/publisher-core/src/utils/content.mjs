@@ -195,10 +195,21 @@ export function resolveArticleMetadata(rawMarkdown, options = {}) {
     compiledBody = bodyWithoutH1;
   }
 
-  const fmCategory = String(frontmatter.category || '').trim();
+  const fmCategories = Array.isArray(frontmatter.categories)
+    ? frontmatter.categories.flat(Infinity).map((c) => String(c || '').trim()).filter(Boolean)
+    : typeof frontmatter.categories === 'string' && frontmatter.categories.trim()
+      ? splitTagsString(frontmatter.categories)
+      : [];
+  const ovCategories = Array.isArray(overrides.categories)
+    ? overrides.categories.flat(Infinity).map((c) => String(c || '').trim()).filter(Boolean)
+    : typeof overrides.categories === 'string' && overrides.categories.trim()
+      ? splitTagsString(overrides.categories)
+      : [];
+  const fmCategory = String(frontmatter.category || fmCategories[0] || '').trim();
   const cmCategory = String(commentMeta.category || '').trim();
-  const ovCategory = String(overrides.category || '').trim();
+  const ovCategory = String(overrides.category || ovCategories[0] || '').trim();
   const category = ovCategory || fmCategory || cmCategory;
+  const categories = ovCategories.length > 0 ? ovCategories : fmCategories.length > 0 ? fmCategories : category ? [category] : [];
 
   const fmTags = splitTagsString(frontmatter.tags ?? frontmatter.tag ?? []);
   const cmTags = Array.isArray(commentMeta.tags) ? commentMeta.tags : [];
@@ -224,6 +235,15 @@ export function resolveArticleMetadata(rawMarkdown, options = {}) {
   const slug = String(overrides.slug || frontmatter.slug || commentMeta.slug || '').trim();
   const aiDisclosureLevel = String(
     overrides.aiDisclosureLevel || overrides.ai_disclosure_level || frontmatter.ai_disclosure_level || commentMeta.aiDisclosureLevel || ''
+  ).trim();
+  const abbrlink = String(overrides.abbrlink || frontmatter.abbrlink || commentMeta.abbrlink || '').trim();
+  const subreddit = String(overrides.subreddit || frontmatter.subreddit || commentMeta.subreddit || '').trim();
+  const submitUrl = String(
+    overrides.submitUrl || overrides.submit_url || frontmatter.submit_url || frontmatter.submitUrl || commentMeta.submitUrl || ''
+  ).trim();
+  const hnType = String(overrides.hnType || overrides.hn_type || frontmatter.hn_type || frontmatter.hnType || commentMeta.hnType || '').trim();
+  const redditMode = String(
+    overrides.redditMode || overrides.reddit_mode || frontmatter.reddit_mode || frontmatter.redditMode || ''
   ).trim();
 
   const metadataWarnings = [];
@@ -275,6 +295,7 @@ export function resolveArticleMetadata(rawMarkdown, options = {}) {
     commentMeta,
     title,
     category,
+    categories,
     tags,
     briefContent,
     coverImage,
@@ -282,6 +303,11 @@ export function resolveArticleMetadata(rawMarkdown, options = {}) {
     series,
     slug,
     aiDisclosureLevel,
+    abbrlink,
+    subreddit,
+    submitUrl,
+    hnType,
+    redditMode,
     body: compiledBody,
     metadataWarnings,
     rawFingerprint: sha256(normalizedRaw),
@@ -417,6 +443,7 @@ export async function loadMarkdownArticle(markdownPath, options = {}) {
     rawFingerprint: resolved.rawFingerprint,
     title: resolved.title,
     category: resolved.category,
+    categories: resolved.categories,
     tags: resolved.tags,
     briefContent: resolved.briefContent,
     coverImage: resolved.coverImage,
@@ -424,6 +451,11 @@ export async function loadMarkdownArticle(markdownPath, options = {}) {
     series: resolved.series,
     slug: resolved.slug,
     aiDisclosureLevel: resolved.aiDisclosureLevel,
+    abbrlink: resolved.abbrlink,
+    subreddit: resolved.subreddit,
+    submitUrl: resolved.submitUrl,
+    hnType: resolved.hnType,
+    redditMode: resolved.redditMode,
     body: resolved.body,
     images,
   };
