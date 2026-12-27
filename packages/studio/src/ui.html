@@ -622,10 +622,14 @@ async function selectArticle(sourceKey) {
   const overseasRecs = recs.filter((p) => OVERSEAS_PLATFORMS.includes(p));
   const isOverseas = overseasRecs.length > 0 || /_(devto|en|hexo|medium|reddit|hn|showhn)\.md$/i.test(data.detail.fileName || '');
   state.workMode = isOverseas ? 'overseas' : 'domestic';
-  state.selectedPlatforms = new Set(isOverseas ? ['devto'] : recs.filter((p) => DOMESTIC_PLATFORMS.includes(p)));
-  if (!isOverseas && state.selectedPlatforms.size === 0) state.selectedPlatforms.add('juejin');
+  if (isOverseas) {
+    state.selectedPlatforms = new Set(overseasRecs.length > 0 ? overseasRecs : ['devto']);
+  } else {
+    const domRecs = recs.filter((p) => DOMESTIC_PLATFORMS.includes(p));
+    state.selectedPlatforms = new Set(domRecs.length > 0 ? domRecs : ['juejin']);
+  }
   renderWorkbench();
-  if (isOverseas && overseasRecs.some((p) => ['medium', 'reddit', 'hn'].includes(p))) {
+  if (isOverseas && [...state.selectedPlatforms].some((p) => ['medium', 'reddit', 'hn'].includes(p))) {
     loadCopyPackFromWorkbench();
   }
 }
@@ -634,18 +638,29 @@ function setWorkMode(mode) {
   state.workMode = mode;
   state.lastPreview = null;
   if (mode === 'overseas') {
-    state.selectedPlatforms = new Set(['devto']);
+    const overseasRecs = (state.detail?.recommendedPlatforms || []).filter((p) => OVERSEAS_PLATFORMS.includes(p));
+    state.selectedPlatforms = new Set(overseasRecs.length > 0 ? overseasRecs : ['devto']);
   } else {
     const recs = (state.detail?.recommendedPlatforms || []).filter((p) => DOMESTIC_PLATFORMS.includes(p));
     state.selectedPlatforms = new Set(recs.length ? recs : ['juejin']);
   }
   renderWorkbench();
+  if (mode === 'overseas' && [...state.selectedPlatforms].some((p) => ['medium', 'reddit', 'hn'].includes(p))) {
+    loadCopyPackFromWorkbench();
+  }
 }
 
 function togglePlatform(p) {
   if (state.selectedPlatforms.has(p)) state.selectedPlatforms.delete(p);
   else state.selectedPlatforms.add(p);
   state.lastPreview = null;
+  if (state.workMode === 'overseas') {
+    renderWorkbench();
+    if ([...state.selectedPlatforms].some((x) => ['medium', 'reddit', 'hn'].includes(x))) {
+      loadCopyPackFromWorkbench();
+    }
+    return;
+  }
   const card = document.querySelector(`.platform-card[data-platform="${p}"]`);
   if (card) card.classList.toggle('checked', state.selectedPlatforms.has(p));
 }
@@ -854,33 +869,54 @@ function renderWorkbench() {
     return;
   }
 
-  // 海外分发 3 步向导
+  // 海外分发：按勾选平台独立展示（不强制绑定固定顺序，支持自由跨平台勾选）
   const hexoRec = d.recordsByPlatform?.hexo;
   const devtoRec = d.recordsByPlatform?.devto;
-  const cpDone = ['medium', 'reddit', 'hn'].some((p) => d.recordsByPlatform?.[p]?.state === 'PUBLISHED');
   const devtoInfo = state.platformsInfo.devto || {};
   const devtoDot = devtoInfo.lock?.status === 'LOCKED' ? 'err' : devtoInfo.healthy ? 'ok' : 'warn';
   const initCanonical = hexoRec?.article_url || hexoRec?.draft_url || devtoOv.canonicalUrl || d.parsed.canonicalUrl || '';
 
-  const recHexo = recs.includes('hexo');
-  const recDevto = recs.includes('devto');
-  const recCopyPack = recs.some((p) => ['medium', 'reddit', 'hn'].includes(p));
-  const recCardStyle = 'border-color:var(--primary);background:#f8fbff;';
+  const overseasMeta = {
+    hexo: { desc: '本地导出到 source/_drafts（不自动 push）', dot: 'ok' },
+    devto: { desc: devtoInfo.detail || 'Forem 官方 API 草稿箱', dot: devtoDot },
+    medium: { desc: '半自动发布包（Story Importer / 手动 Canonical）', dot: 'ok' },
+    reddit: { desc: '半自动发布包（Link / 4空格 Markdown）', dot: 'ok' },
+    hn: { desc: '半自动发布包（80字符校验 / 手写首评提纲）', dot: 'ok' },
+  };
 
-  document.getElementById('workbench').innerHTML = `
-    ${headerHtml}
-    <div class="stepper">
-      <div class="step-pill ${hexoRec ? 'done' : ''}"><span class="step-num">${hexoRec ? '✓' : '1'}</span><span>导出到 Hexo 源站</span></div>
-      <div class="step-pill ${devtoRec ? 'done' : ''}"><span class="step-num">${devtoRec ? '✓' : '2'}</span><span>Dev.to 草稿 &amp; 回填 Canonical</span></div>
-      <div class="step-pill ${cpDone ? 'done' : ''}"><span class="step-num">${cpDone ? '✓' : '3'}</span><span>Medium / Reddit / HN 发布包</span></div>
-    </div>
+  const overseasCards = OVERSEAS_PLATFORMS.map((p) => {
+    const rec = d.recordsByPlatform?.[p];
+    const isChecked = state.selectedPlatforms.has(p);
+    const isRecommended = recs.includes(p);
+    return `
+      <div class="platform-card ${isChecked ? 'checked' : ''}" data-platform="${p}">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:4px;">
+          <label>
+            <input type="checkbox" ${isChecked ? 'checked' : ''} onchange="togglePlatform('${p}')" />
+            <span class="dot ${overseasMeta[p].dot}"></span>
+            <span>${esc(PLATFORM_LABELS[p])}</span>
+          </label>
+          <div class="row" style="gap:4px;">${isRecommended ? '<span class="pill info">推荐</span>' : ''}${rec ? formatStateBadge(rec.state) : ''}</div>
+        </div>
+        <div class="muted">${esc(overseasMeta[p].desc)}</div>
+      </div>`;
+  }).join('');
 
-    <div class="stack">
-      <div class="subcard" style="${recHexo ? recCardStyle : ''}">
+  const crossWarn = (p) => (!recs.includes(p)
+    ? `<div class="pill warn" style="margin-bottom:8px;display:inline-flex;">跨平台提示：本文原稿并非专为 ${esc(PLATFORM_LABELS[p])} 改写，发布前请注意该社区文化与红线差异</div>`
+    : '');
+
+  const showHexo = state.selectedPlatforms.has('hexo');
+  const showDevto = state.selectedPlatforms.has('devto');
+  const selectedCopyPack = ['medium', 'reddit', 'hn'].filter((p) => state.selectedPlatforms.has(p));
+
+  const hexoPanelHtml = showHexo ? `
+      <div class="subcard">
         <div class="section-title">
-          <span class="row"><span>Step 1 · 导出到 Hexo 源站（Canonical 源头，绝不自动 git push）</span>${recHexo ? '<span class="pill info">推荐目标</span>' : ''}</span>
+          <span>Hexo 源站草稿导出（绝不自动 git push）</span>
           ${hexoRec ? `<span class="pill ok">已导出 abbrlink=${esc(hexoRec.draft_id || '-')}</span>` : '<span class="pill">未导出</span>'}
         </div>
+        ${crossWarn('hexo')}
         <div class="override-grid">
           <div class="field"><label>Hexo 文件 Slug（小写字母/数字/连字符）</label><input id="ov-hexo-slug" value="${esc(d.suggestedSlug || '')}" /></div>
           <div class="field"><label>预期 / 已上线 Canonical URL</label><input id="ov-hexo-canonical" value="${esc(initCanonical)}" placeholder="自有博客上线后的永久链接" oninput="syncCanonicalToDevtoInput()" /></div>
@@ -889,19 +925,21 @@ function renderWorkbench() {
           <button class="btn primary" data-action="hexo-export">导出到 Hexo source/_drafts</button>
         </div>
         <div id="hexo-result-area" style="margin-top:8px;"></div>
-      </div>
+      </div>` : '';
 
-      <div class="subcard" style="${recDevto ? recCardStyle : ''}">
+  const devtoPanelHtml = showDevto ? `
+      <div class="subcard">
         <div class="section-title">
-          <span class="row"><span class="dot ${devtoDot}"></span><span>Step 2 · Dev.to 官方草稿 &amp; Canonical 回填</span>${recDevto ? '<span class="pill info">推荐目标</span>' : ''}</span>
+          <span class="row"><span class="dot ${devtoDot}"></span><span>Dev.to 官方草稿与 Canonical 管理</span></span>
           ${devtoRec ? formatStateBadge(devtoRec.state) : `<span class="muted">${esc(devtoInfo.detail || '')}</span>`}
         </div>
+        ${crossWarn('devto')}
         <div class="override-grid">
           <div class="field"><label>英文标题</label><input id="ov-title" value="${esc(devtoOv.title || d.parsed.title || '')}" /></div>
           <div class="field"><label>Dev.to 英文标签（最多 4 个，小写字母数字）</label><input id="ov-devto-tags" value="${esc(initDevtoTags)}" placeholder="cpp,backend,opensource" /></div>
           <div class="field"><label>摘要（160 字符内）</label><input id="ov-brief" value="${esc(devtoOv.brief || d.parsed.briefContent || '')}" /></div>
           <div class="field"><label>Series（系列名，可选）</label><input id="ov-series" value="${esc(devtoOv.series || d.parsed.series || '')}" /></div>
-          <div class="field"><label>Canonical URL（建议先部署 Hexo 再回填）</label><input id="ov-canonical" value="${esc(initCanonical)}" placeholder="自有博客上线后的永久链接" /></div>
+          <div class="field"><label>Canonical URL（可选，建议填已上线自有博客）</label><input id="ov-canonical" value="${esc(initCanonical)}" placeholder="自有博客上线后的永久链接" /></div>
           <div class="field">
             <label>AI 披露级别</label>
             <select id="ov-devto-ai">
@@ -918,36 +956,54 @@ function renderWorkbench() {
           <button class="btn" data-action="devto-backfill">探针校验并回填 Canonical</button>
         </div>
         <div id="result-area" class="job-list"></div>
-      </div>
+      </div>` : '';
 
-      <div class="subcard" style="${recCopyPack ? recCardStyle : ''}">
+  const copyPackPanelHtml = selectedCopyPack.length > 0 ? `
+      <div class="subcard">
         <div class="section-title">
-          <span class="row"><span>Step 3 · Medium / Reddit / Hacker News 半自动发布包（人工终审）</span>${recCopyPack ? '<span class="pill info">推荐目标</span>' : ''}</span>
+          <span>海外半自动发布包（已勾选：${selectedCopyPack.map((p) => esc(PLATFORM_LABELS[p])).join(' / ')}）</span>
         </div>
+        ${selectedCopyPack.filter((p) => !recs.includes(p)).map((p) => crossWarn(p)).join('')}
         <div class="override-grid">
-          <div class="field"><label>Reddit Subreddit（如 cpp / programming）</label><input id="ov-cp-subreddit" value="${esc(d.parsed.subreddit || 'cpp')}" /></div>
-          <div class="field">
-            <label>Reddit 投稿模式</label>
-            <select id="ov-cp-reddit-mode">
-              <option value="link" ${(d.parsed.redditMode || 'link') === 'link' ? 'selected' : ''}>Link Post（推荐，指向博客/仓库）</option>
-              <option value="text" ${d.parsed.redditMode === 'text' ? 'selected' : ''}>Text Post（自动转 4 空格缩进代码块）</option>
-            </select>
-          </div>
-          <div class="field">
-            <label>Hacker News 投稿类型</label>
-            <select id="ov-cp-hn-type">
-              <option value="story" ${(d.parsed.hnType || 'story') === 'story' ? 'selected' : ''}>HN Story（技术博客，禁加 Show HN 前缀）</option>
-              <option value="show_hn" ${d.parsed.hnType === 'show_hn' ? 'selected' : ''}>Show HN（仅限可运行仓库/Demo，<=80字符）</option>
-            </select>
-          </div>
-          <div class="field"><label>独立投稿链接（可选，留空沿用 Canonical）</label><input id="ov-cp-submit-url" value="${esc(d.parsed.submitUrl || '')}" placeholder="开源仓库或 Demo 链接" /></div>
+          ${selectedCopyPack.includes('reddit') ? `
+            <div class="field"><label>Reddit Subreddit（如 cpp / programming）</label><input id="ov-cp-subreddit" value="${esc(d.parsed.subreddit || 'cpp')}" /></div>
+            <div class="field">
+              <label>Reddit 投稿模式</label>
+              <select id="ov-cp-reddit-mode">
+                <option value="link" ${(d.parsed.redditMode || 'link') === 'link' ? 'selected' : ''}>Link Post（推荐，指向博客/仓库）</option>
+                <option value="text" ${d.parsed.redditMode === 'text' ? 'selected' : ''}>Text Post（自动转 4 空格缩进代码块）</option>
+              </select>
+            </div>` : ''}
+          ${selectedCopyPack.includes('hn') ? `
+            <div class="field">
+              <label>Hacker News 投稿类型</label>
+              <select id="ov-cp-hn-type">
+                <option value="story" ${(d.parsed.hnType || 'story') === 'story' ? 'selected' : ''}>HN Story（技术博客，禁加 Show HN 前缀）</option>
+                <option value="show_hn" ${d.parsed.hnType === 'show_hn' ? 'selected' : ''}>Show HN（仅限可运行仓库/Demo，<=80字符）</option>
+              </select>
+            </div>` : ''}
+          <div class="field"><label>Canonical / 投稿目标链接（可选）</label><input id="ov-cp-submit-url" value="${esc(d.parsed.submitUrl || initCanonical)}" placeholder="自有博客或开源仓库链接" /></div>
         </div>
         <div class="actions">
           <button class="btn primary" data-action="copypack-build">生成 / 刷新发布包</button>
           <label class="row muted" style="cursor:pointer;"><input type="checkbox" id="ov-cp-verify-live" /> 同时在线校验 Canonical 探针</label>
         </div>
         <div id="copypack-area" class="job-list"></div>
-      </div>
+      </div>` : '';
+
+  const emptyHint = (!showHexo && !showDevto && selectedCopyPack.length === 0)
+    ? '<div class="muted" style="padding:12px 4px;">请先在上方勾选至少一个海外平台。</div>'
+    : '';
+
+  document.getElementById('workbench').innerHTML = `
+    ${headerHtml}
+    <div class="section-title"><span>1. 选择要发布的海外平台（已按文件名自动勾选推荐目标，可自由加选其他平台）</span></div>
+    <div class="platform-grid">${overseasCards}</div>
+    <div class="stack">
+      ${hexoPanelHtml}
+      ${devtoPanelHtml}
+      ${copyPackPanelHtml}
+      ${emptyHint}
     </div>
   `;
 }
@@ -1099,14 +1155,21 @@ async function backfillDevtoFromWorkbench() {
 
 async function loadCopyPackFromWorkbench() {
   const area = document.getElementById('copypack-area');
-  if (area) area.textContent = '正在生成发布包...';
+  if (!area) return;
+  const selected = ['medium', 'reddit', 'hn'].filter((p) => state.selectedPlatforms.has(p));
+  if (selected.length === 0) {
+    area.innerHTML = '';
+    return;
+  }
+  area.textContent = '正在生成发布包...';
   try {
+    const submitOrCanon = document.getElementById('ov-cp-submit-url')?.value?.trim() || '';
     const overrides = {
-      canonicalUrl: document.getElementById('ov-hexo-canonical')?.value?.trim() || '',
+      canonicalUrl: document.getElementById('ov-hexo-canonical')?.value?.trim() || document.getElementById('ov-canonical')?.value?.trim() || submitOrCanon,
       subreddit: document.getElementById('ov-cp-subreddit')?.value?.trim() || 'cpp',
       redditMode: document.getElementById('ov-cp-reddit-mode')?.value || 'link',
       hnType: document.getElementById('ov-cp-hn-type')?.value || 'story',
-      submitUrl: document.getElementById('ov-cp-submit-url')?.value?.trim() || '',
+      submitUrl: submitOrCanon,
     };
     const verifyLive = Boolean(document.getElementById('ov-cp-verify-live')?.checked);
     const res = await api('/api/copypack', {
@@ -1148,7 +1211,7 @@ async function loadCopyPackFromWorkbench() {
           </div>
         </div>`;
     };
-    if (area) area.innerHTML = [packs.medium, packs.reddit, packs.hn].filter(Boolean).map(renderPackCard).join('');
+    area.innerHTML = selected.map((k) => packs[k]).filter(Boolean).map(renderPackCard).join('');
   } catch (e) {
     if (area) area.innerHTML = `<div class="pill err">生成失败：${esc(e.message)}</div>`;
     showToast(`生成发布包失败：${e.message}`, 'err');
