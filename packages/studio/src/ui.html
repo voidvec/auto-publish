@@ -467,6 +467,7 @@ const PLATFORM_SHORT = {
   hexo: 'Hexo', devto: 'Dev', medium: 'Med', reddit: 'Red', hn: 'HN',
 };
 const DOMESTIC_PLATFORMS = ['juejin', 'zhihu', 'csdn', 'wechat'];
+const OVERSEAS_PLATFORMS = ['hexo', 'devto', 'medium', 'reddit', 'hn'];
 const STATE_LABELS = {
   DRAFT: { text: '已存草稿', cls: 'ok' },
   PUBLISHED: { text: '已发布', cls: 'ok' },
@@ -588,6 +589,9 @@ function renderArticleList() {
     return;
   }
   el.innerHTML = list.map((a) => {
+    const targetBadges = (a.recommendedPlatforms || [])
+      .map((p) => `<span class="pill info" style="font-size:10px;padding:1px 6px;">目标:${esc(PLATFORM_LABELS[p] || p)}</span>`)
+      .join('');
     const recBadges = Object.entries(a.records || {})
       .filter(([, r]) => r && r.state)
       .map(([p, r]) => {
@@ -598,8 +602,10 @@ function renderArticleList() {
     return `
       <div class="article-item ${state.selectedKey === a.sourceKey ? 'selected' : ''}" data-action="select-article" data-source-key="${esc(a.sourceKey)}">
         <div class="article-title">${esc(a.title)}</div>
+        <div class="muted" style="font-family:Consolas,monospace;font-size:11px;margin-bottom:4px;word-break:break-all;">${esc(a.fileName)}</div>
         <div class="article-meta">
           <span>${esc(a.sourceName)}</span>
+          ${targetBadges}
           ${recBadges}
         </div>
       </div>`;
@@ -613,11 +619,15 @@ async function selectArticle(sourceKey) {
   const data = await api(`/api/articles/detail?sourceKey=${encodeURIComponent(sourceKey)}`);
   state.detail = data.detail;
   const recs = data.detail.recommendedPlatforms || [];
-  const isOverseas = recs.includes('devto') || /_(devto|en)\.md$/i.test(data.detail.fileName || '');
+  const overseasRecs = recs.filter((p) => OVERSEAS_PLATFORMS.includes(p));
+  const isOverseas = overseasRecs.length > 0 || /_(devto|en|hexo|medium|reddit|hn|showhn)\.md$/i.test(data.detail.fileName || '');
   state.workMode = isOverseas ? 'overseas' : 'domestic';
   state.selectedPlatforms = new Set(isOverseas ? ['devto'] : recs.filter((p) => DOMESTIC_PLATFORMS.includes(p)));
   if (!isOverseas && state.selectedPlatforms.size === 0) state.selectedPlatforms.add('juejin');
   renderWorkbench();
+  if (isOverseas && overseasRecs.some((p) => ['medium', 'reddit', 'hn'].includes(p))) {
+    loadCopyPackFromWorkbench();
+  }
 }
 
 function setWorkMode(mode) {
@@ -769,11 +779,14 @@ function renderWorkbench() {
     ...candidates.map((c) => `<option value="${esc(c.relPath)}" ${initCover === c.relPath ? 'selected' : ''}>${esc(c.relPath)} (${formatBytesKb(c.sizeBytes)})</option>`),
   ].join('');
 
+  const recs = d.recommendedPlatforms || [];
+  const recSummary = recs.map((p) => `<span class="pill info">${esc(PLATFORM_LABELS[p] || p)}</span>`).join(' ');
   const headerHtml = `
     <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;margin-bottom:12px;">
       <div>
         <div style="font-weight:700;font-size:16px;margin-bottom:4px;">${esc(d.parsed.title || d.fileName)}</div>
-        <div class="muted">来源：${esc(d.sourceName)} · 正文 ${d.parsed.bodyLength} 字 · <span class="pill">${esc(d.parsed.metadataSource)}</span></div>
+        <div class="muted" style="margin-bottom:4px;">文件：<code>${esc(d.fileName)}</code> · 来源：${esc(d.sourceName)} · 正文 ${d.parsed.bodyLength} 字</div>
+        <div class="row muted"><span>推荐发布目标：</span>${recSummary}</div>
       </div>
       <div class="mode-switch">
         <button class="mode-btn ${state.workMode === 'domestic' ? 'active' : ''}" data-action="set-mode" data-mode="domestic">国内分发</button>
@@ -849,6 +862,11 @@ function renderWorkbench() {
   const devtoDot = devtoInfo.lock?.status === 'LOCKED' ? 'err' : devtoInfo.healthy ? 'ok' : 'warn';
   const initCanonical = hexoRec?.article_url || hexoRec?.draft_url || devtoOv.canonicalUrl || d.parsed.canonicalUrl || '';
 
+  const recHexo = recs.includes('hexo');
+  const recDevto = recs.includes('devto');
+  const recCopyPack = recs.some((p) => ['medium', 'reddit', 'hn'].includes(p));
+  const recCardStyle = 'border-color:var(--primary);background:#f8fbff;';
+
   document.getElementById('workbench').innerHTML = `
     ${headerHtml}
     <div class="stepper">
@@ -858,9 +876,9 @@ function renderWorkbench() {
     </div>
 
     <div class="stack">
-      <div class="subcard">
+      <div class="subcard" style="${recHexo ? recCardStyle : ''}">
         <div class="section-title">
-          <span>Step 1 · 导出到 Hexo 源站（Canonical 源头，绝不自动 git push）</span>
+          <span class="row"><span>Step 1 · 导出到 Hexo 源站（Canonical 源头，绝不自动 git push）</span>${recHexo ? '<span class="pill info">推荐目标</span>' : ''}</span>
           ${hexoRec ? `<span class="pill ok">已导出 abbrlink=${esc(hexoRec.draft_id || '-')}</span>` : '<span class="pill">未导出</span>'}
         </div>
         <div class="override-grid">
@@ -873,9 +891,9 @@ function renderWorkbench() {
         <div id="hexo-result-area" style="margin-top:8px;"></div>
       </div>
 
-      <div class="subcard">
+      <div class="subcard" style="${recDevto ? recCardStyle : ''}">
         <div class="section-title">
-          <span class="row"><span class="dot ${devtoDot}"></span><span>Step 2 · Dev.to 官方草稿 &amp; Canonical 回填</span></span>
+          <span class="row"><span class="dot ${devtoDot}"></span><span>Step 2 · Dev.to 官方草稿 &amp; Canonical 回填</span>${recDevto ? '<span class="pill info">推荐目标</span>' : ''}</span>
           ${devtoRec ? formatStateBadge(devtoRec.state) : `<span class="muted">${esc(devtoInfo.detail || '')}</span>`}
         </div>
         <div class="override-grid">
@@ -902,9 +920,9 @@ function renderWorkbench() {
         <div id="result-area" class="job-list"></div>
       </div>
 
-      <div class="subcard">
+      <div class="subcard" style="${recCopyPack ? recCardStyle : ''}">
         <div class="section-title">
-          <span>Step 3 · Medium / Reddit / Hacker News 半自动发布包（人工终审）</span>
+          <span class="row"><span>Step 3 · Medium / Reddit / Hacker News 半自动发布包（人工终审）</span>${recCopyPack ? '<span class="pill info">推荐目标</span>' : ''}</span>
         </div>
         <div class="override-grid">
           <div class="field"><label>Reddit Subreddit（如 cpp / programming）</label><input id="ov-cp-subreddit" value="${esc(d.parsed.subreddit || 'cpp')}" /></div>

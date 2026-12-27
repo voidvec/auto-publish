@@ -42,7 +42,11 @@ export function inferRecommendedPlatforms(fileName, commentPlatform = '') {
   if (lower.includes('知乎') || lower.includes('zhihu')) picks.push('zhihu');
   if (lower.includes('csdn')) picks.push('csdn');
   if (lower.includes('公众号') || lower.includes('微信') || lower.includes('wechat')) picks.push('wechat');
+  if (lower.includes('hexo')) picks.push('hexo');
   if (lower.includes('devto') || lower.includes('dev.to') || /_en\.md$/i.test(fileName)) picks.push('devto');
+  if (lower.includes('medium')) picks.push('medium');
+  if (lower.includes('reddit')) picks.push('reddit');
+  if (/(?:^|[_.\-\s])(hn|show[_-]?hn|hacker[_-]?news)(?:[_.\-\s]|$)/i.test(lower)) picks.push('hn');
   return picks.length > 0 ? picks : ['juejin'];
 }
 
