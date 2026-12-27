@@ -1119,6 +1119,25 @@ export class PublishService {
         }
         issues.push(...runProseComplianceChecks(compiled.body, policyCfg));
       } else if (platform === 'csdn') {
+        const maxTitle = policyCfg.limits?.maxTitleLength || 100;
+        const maxWeighted = policyCfg.limits?.maxTitleWeightedLength || 100;
+        const titleStr = String(compiled.title || '');
+        const weightedLen = [...titleStr].reduce((acc, ch) => acc + (ch.charCodeAt(0) > 127 ? 2 : 1), 0);
+        if (!titleStr.trim()) {
+          issues.push({
+            level: 'ERROR',
+            code: 'CSDN_TITLE_MISSING',
+            field: 'title',
+            message: 'CSDN 文章标题不能为空',
+          });
+        } else if (titleStr.length > maxTitle || weightedLen > maxWeighted) {
+          issues.push({
+            level: 'ERROR',
+            code: 'CSDN_TITLE_TOO_LONG',
+            field: 'title',
+            message: `CSDN 标题过长（当前 ${titleStr.length} 字符 / 加权长度 ${weightedLen}，CSDN 上限为 ${maxWeighted} 加权字符，即约 50 个汉字或 100 个英文字符），请在上方「元信息微调 → 标题」精简后再推`,
+          });
+        }
         issues.push(...runProseComplianceChecks(compiled.body, policyCfg));
       } else if (platform === 'wechat') {
         const maxTitle = policyCfg.limits?.maxTitleLength || 64;

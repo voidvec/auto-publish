@@ -8,6 +8,7 @@
   "enable_toc_default": false,
   "limits": {
     "maxTitleLength": 100,
+    "maxTitleWeightedLength": 100,
     "maxSummaryLength": 256,
     "maxBodyLength": 120000,
     "maxTagsCount": 5
