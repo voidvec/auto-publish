@@ -31,8 +31,10 @@ export function buildPlatformDraftUrl(platform, draftId = null) {
 
 const TOKEN_MISMATCH_PATTERN = /(token\s*不匹配|token\s*mismatch|invalid\s*token)/i;
 const CAPTCHA_OR_RISK_PATTERN =
-  /(captcha|验证码|滑块|\b30003\b|(?:http|status|code|error)[\s:=]+(?:401|403)\b|unauthorized|not logged in|未登录)/i;
-const STRICT_RISK_ON_ZERO_EXIT = /(captcha|验证码|滑块|not logged in|未登录)/i;
+  /(captcha|验证码|滑块|\b30003\b|(?:http|status|code|error)[\s:=]+(?:401|403)\b|unauthorized|not logged in|未登录|请先登录|登录已过期|登录失效)/i;
+const STRICT_RISK_ON_ZERO_EXIT = /(captcha|验证码|滑块|not logged in|未登录|请先登录|登录已过期|登录失效)/i;
+const ZERO_EXIT_FAILURE_PATTERN =
+  /(?:✗|✖|❌|同步失败|上传失败|发布失败|保存草稿失败|未找到[^\n]*账号|找不到[^\n]*账号|账号未登录|sync\s+failed|\b0\/\d+\s*(?:成功|succeeded|synced))/i;
 const BRIDGE_UNREACHABLE_PATTERN =
   /(econnrefused|not connected|bridge|websocket|9527|9528|no extension|等待扩展连接)/i;
 const URL_EXTRACT_PATTERN = /https?:\/\/[^\s"'<>]+/g;
@@ -286,9 +288,22 @@ export async function runWechatsyncDraft(options = {}) {
     );
   }
 
+  if (ZERO_EXIT_FAILURE_PATTERN.test(combinedWithoutUrls)) {
+    throw new ReconcileRequiredError(
+      `Wechatsync 推送 ${platform} 虽返回退出码 0，但输出包含失败信号，请核验远端草稿箱与登录态：${snippet}`,
+      { code: 'WECHATSYNC_SYNC_FAILED', exitCode: EXIT_CODES.RECONCILE_REQUIRED }
+    );
+  }
+
   const urls = combined.match(URL_EXTRACT_PATTERN) || [];
   const remoteDraftUrl =
     urls.find((u) => /zhihu\.com|csdn\.net/.test(u)) || buildPlatformDraftUrl(platform, null);
+  const extractedDraftId =
+    platform === 'csdn'
+      ? remoteDraftUrl?.match(/[?&]articleId=(\d+)/i)?.[1] || null
+      : platform === 'zhihu'
+        ? remoteDraftUrl?.match(/\/p\/(\d+)\/edit/i)?.[1] || null
+        : null;
 
   return {
     ok: true,
@@ -296,7 +311,7 @@ export async function runWechatsyncDraft(options = {}) {
     platform,
     driver: 'Wechatsync',
     compiledPath,
-    draftId: null,
+    draftId: extractedDraftId,
     draftUrl: remoteDraftUrl,
     stdoutPreview: redactSecrets((result.stdout || '').trim().slice(0, 400)),
   };

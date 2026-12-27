@@ -1426,6 +1426,7 @@ export class PublishService {
       );
       let draftId = previewItem.existingRecord?.draft_id || null;
       let draftUrl = buildPlatformDraftUrl(job.platform, draftId);
+      let extraAuditDetail = '';
 
       if (job.platform === 'juejin') {
         const creds = await loadAccountCredentials({
@@ -1516,6 +1517,7 @@ export class PublishService {
         });
         draftId = res.draftId || null;
         draftUrl = res.draftUrl || buildPlatformDraftUrl('zhihu', draftId);
+        if (res.stdoutPreview) extraAuditDetail = ` | bridge输出: ${res.stdoutPreview}`; 
       } else if (job.platform === 'csdn') {
         const adapter = new CsdnDraftAdapter();
         const res = await adapter.pushDraft({
@@ -1532,6 +1534,7 @@ export class PublishService {
         });
         draftId = res.draftId || null;
         draftUrl = res.draftUrl || buildPlatformDraftUrl('csdn', draftId);
+        if (res.stdoutPreview) extraAuditDetail = ` | bridge输出: ${res.stdoutPreview}`;
       } else if (job.platform === 'wechat') {
         const wxCfg = settings.defaults.wechat || {};
         const adapter = new WechatDraftAdapter({
@@ -1607,7 +1610,7 @@ export class PublishService {
         warnings: previewItem.warnings,
         finished_at: new Date().toISOString(),
       });
-      const okMsg = `${dryRun ? '[dry-run] ' : ''}草稿已写入 ${draftUrl}`;
+      const okMsg = `${dryRun ? '[dry-run] ' : ''}草稿已写入 ${draftUrl}${extraAuditDetail || ''}`;
       this.store.appendAuditLog({
         jobId: job.job_id,
         platform: job.platform,
