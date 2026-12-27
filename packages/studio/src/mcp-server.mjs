@@ -488,7 +488,7 @@ export function createMcpServer({
 
   function start() {
     rl = readline.createInterface({ input, crlfDelay: Infinity });
-    let lineQueue = Promise.resolve();
+    const inFlight = new Set();
 
     const processLine = async (line) => {
       const trimmed = line.trim();
@@ -509,20 +509,23 @@ export function createMcpServer({
     };
 
     rl.on('line', (line) => {
-      lineQueue = lineQueue
-        .then(() => processLine(line))
+      const task = processLine(line)
         .catch((err) => {
           writeMessage({
             jsonrpc: '2.0',
             id: null,
             error: { code: -32603, message: redactSecrets(err?.message || String(err)) },
           });
+        })
+        .finally(() => {
+          inFlight.delete(task);
         });
+      inFlight.add(task);
     });
 
     return new Promise((resolve) => {
       rl.once('close', () => {
-        lineQueue.finally(() => {
+        Promise.allSettled([...inFlight]).finally(() => {
           closed = true;
           resolve();
         });

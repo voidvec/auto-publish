@@ -150,12 +150,14 @@ export class ImageUploadCache {
     return this.data.items[hash] || null;
   }
   async set(hash, entry) {
-    this.writeQueue = this.writeQueue.then(async () => {
+    const work = async () => {
       if (!this.loaded) await this.load();
       this.data.items[hash] = { ...entry, cached_at: new Date().toISOString() };
       await atomicWriteJson(this.cachePath, this.data);
-    });
-    await this.writeQueue;
+    };
+    const next = this.writeQueue.then(work, work);
+    this.writeQueue = next.catch(() => {});
+    return next;
   }
 }
 
@@ -185,6 +187,30 @@ export class MockImageXAdapter {
       url: `${HTTPS}//${JUEJIN_CDN_HOST}/${storeUri}~tplv-k3u1fbpfcp-jj-mark.image`,
     };
   }
+}
+
+function raceWithAbort(promise, signal) {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.reject(new TransportError('图片上传已被外部中止'));
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(new TransportError('图片上传已被外部中止'));
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (val) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(val);
+      },
+      (err) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(err);
+      }
+    );
+  });
+}
+
+function isStsExpiredError(status, errCode = '', errMsg = '') {
+  if (status === 401 || status === 403) return true;
+  return /expired|invalidaccesskey|securitytoken|signaturedoesnotmatch|token/i.test(`${errCode} ${errMsg}`);
 }
 
 /**
@@ -240,47 +266,50 @@ export class LiveJuejinImageXAdapter {
   }
 
   async ensureStsToken({ signal } = {}) {
+    if (signal?.aborted) {
+      throw new TransportError('图片上传已被外部中止');
+    }
     if (this.stsCache && Date.now() < this.stsCache.expiresAtMs) {
       return this.stsCache;
     }
-    if (this.stsInFlight) {
-      return this.stsInFlight;
-    }
-    this.stsInFlight = (async () => {
-      const headers = buildAuthHeaders(this.creds, {
-        Referer: `${JUEJIN_WEB_ORIGIN}/`,
-        Origin: JUEJIN_WEB_ORIGIN,
-      });
-      const url = `${JUEJIN_GEN_TOKEN_URL}?aid=${encodeURIComponent(this.aid)}&uuid=${encodeURIComponent(this.uuid)}&client=web`;
-      const { res, data } = await this.fetchJson(url, { method: 'GET', headers }, { signal });
-      if (res.status === 401 || res.status === 403) {
-        throw new AuthError(`掘金 ImageX gen_token 鉴权失败（HTTP ${res.status}）`, { code: 'JUEJIN_AUTH_FAILED' });
-      }
-      if (data?.err_no && data.err_no !== 0) {
-        const msg = String(data.err_msg || '');
-        if (data.err_no === 403 || /未登录|登录|login/i.test(msg)) {
-          throw new AuthError(`掘金登录态已失效（err_no=${data.err_no}）：${msg}`, { code: 'JUEJIN_AUTH_FAILED' });
+    if (!this.stsInFlight) {
+      this.stsInFlight = (async () => {
+        const headers = buildAuthHeaders(this.creds, {
+          Referer: `${JUEJIN_WEB_ORIGIN}/`,
+          Origin: JUEJIN_WEB_ORIGIN,
+        });
+        const url = `${JUEJIN_GEN_TOKEN_URL}?aid=${encodeURIComponent(this.aid)}&uuid=${encodeURIComponent(this.uuid)}&client=web`;
+        // Do not bind the shared in-flight STS request to the first caller's AbortSignal
+        const { res, data } = await this.fetchJson(url, { method: 'GET', headers });
+        if (res.status === 401 || res.status === 403) {
+          throw new AuthError(`掘金 ImageX gen_token 鉴权失败（HTTP ${res.status}）`, { code: 'JUEJIN_AUTH_FAILED' });
         }
-        throw new TransportError(`掘金 gen_token 返回错误（err_no=${data.err_no}）：${redactSecrets(msg)}`);
-      }
+        if (data?.err_no && data.err_no !== 0) {
+          const msg = String(data.err_msg || '');
+          if (data.err_no === 403 || /未登录|登录|login/i.test(msg)) {
+            throw new AuthError(`掘金登录态已失效（err_no=${data.err_no}）：${msg}`, { code: 'JUEJIN_AUTH_FAILED' });
+          }
+          throw new TransportError(`掘金 gen_token 返回错误（err_no=${data.err_no}）：${redactSecrets(msg)}`);
+        }
 
-      const tokenObj = data?.data?.token || data?.data || {};
-      const accessKeyId = tokenObj.AccessKeyID || tokenObj.AccessKeyId || tokenObj.access_key_id || '';
-      const secretAccessKey = tokenObj.SecretAccessKey || tokenObj.secret_access_key || '';
-      const sessionToken = tokenObj.SessionToken || tokenObj.session_token || '';
-      const serviceId = data?.data?.service_id || tokenObj.ServiceId || this.serviceId;
-      if (!accessKeyId || !secretAccessKey || !sessionToken) {
-        throw new TransportError('掘金 gen_token 响应缺少 STS 凭证字段（AccessKeyID / SecretAccessKey / SessionToken）');
-      }
+        const tokenObj = data?.data?.token || data?.data || {};
+        const accessKeyId = tokenObj.AccessKeyID || tokenObj.AccessKeyId || tokenObj.access_key_id || '';
+        const secretAccessKey = tokenObj.SecretAccessKey || tokenObj.secret_access_key || '';
+        const sessionToken = tokenObj.SessionToken || tokenObj.session_token || '';
+        const serviceId = data?.data?.service_id || tokenObj.ServiceId || this.serviceId;
+        if (!accessKeyId || !secretAccessKey || !sessionToken) {
+          throw new TransportError('掘金 gen_token 响应缺少 STS 凭证字段（AccessKeyID / SecretAccessKey / SessionToken）');
+        }
 
-      const expiredTs = tokenObj.ExpiredTime ? Date.parse(tokenObj.ExpiredTime) : NaN;
-      const expiresAtMs = Number.isFinite(expiredTs) ? expiredTs - 30_000 : Date.now() + 4 * 60_000;
-      this.stsCache = { accessKeyId, secretAccessKey, sessionToken, serviceId, expiresAtMs };
-      return this.stsCache;
-    })().finally(() => {
-      this.stsInFlight = null;
-    });
-    return this.stsInFlight;
+        const expiredTs = tokenObj.ExpiredTime ? Date.parse(tokenObj.ExpiredTime) : NaN;
+        const expiresAtMs = Number.isFinite(expiredTs) ? expiredTs - 30_000 : Date.now() + 4 * 60_000;
+        this.stsCache = { accessKeyId, secretAccessKey, sessionToken, serviceId, expiresAtMs };
+        return this.stsCache;
+      })().finally(() => {
+        this.stsInFlight = null;
+      });
+    }
+    return raceWithAbort(this.stsInFlight, signal);
   }
 
   async applyImageUpload({ fileName, size, signal }) {
@@ -300,7 +329,11 @@ export class LiveJuejinImageXAdapter {
     });
     const { res, data } = await this.fetchJson(url, { method: 'GET', headers: sigHeaders }, { signal });
     if (res.status < 200 || res.status >= 300 || data?.ResponseMetadata?.Error) {
+      const errCode = String(data?.ResponseMetadata?.Error?.Code || '');
       const errMsg = data?.ResponseMetadata?.Error?.Message || `HTTP ${res.status}`;
+      if (isStsExpiredError(res.status, errCode, errMsg)) {
+        this.stsCache = null;
+      }
       throw new TransportError(`ImageX ApplyImageUpload 失败：${redactSecrets(errMsg)}`);
     }
 
@@ -387,6 +420,9 @@ export class LiveJuejinImageXAdapter {
         break;
       }
       lastErr = data?.ResponseMetadata?.Error?.Message || `HTTP ${res.status}`;
+      if (isStsExpiredError(res.status, errCode, lastErr)) {
+        this.stsCache = null;
+      }
       if (!isRetryable || attempt === 2) break;
     }
 
@@ -434,6 +470,7 @@ export async function uploadLocalImages(images, options) {
 
   const urlMap = {};
   const results = [];
+  const inFlightByHash = new Map();
   let cursor = 0;
 
   await Promise.all(
@@ -472,22 +509,38 @@ export async function uploadLocalImages(images, options) {
           continue;
         }
         try {
-          if (typeof options.onBeforeRequest === 'function') options.onBeforeRequest();
-          const fileName = `${hash.slice(0, 12)}-${path.basename(absPath)}`;
-          const uploadInfo = await adapter.applyImageUpload({ fileName, size: buffer.length, hash, signal: options.signal });
-          if (typeof options.onBeforeRequest === 'function') options.onBeforeRequest();
-          const uploaded = await adapter.uploadImage({ buffer, uploadInfo, fileName, signal: options.signal });
-          if (!uploaded?.ok) throw new Error('Stage 2 UploadImage 未确认成功');
-          if (typeof options.onBeforeRequest === 'function') options.onBeforeRequest();
-          const committed = await adapter.commitImageUpload({
-            sessionKey: uploadInfo.sessionKey,
-            storeUri: uploadInfo.storeUri,
-            signal: options.signal,
+          let uploadTask = inFlightByHash.get(hash);
+          const reusedInFlight = Boolean(uploadTask);
+          if (!uploadTask) {
+            uploadTask = (async () => {
+              if (typeof options.onBeforeRequest === 'function') options.onBeforeRequest();
+              const fileName = `${hash.slice(0, 12)}-${path.basename(absPath)}`;
+              const uploadInfo = await adapter.applyImageUpload({ fileName, size: buffer.length, hash, signal: options.signal });
+              if (typeof options.onBeforeRequest === 'function') options.onBeforeRequest();
+              const uploaded = await adapter.uploadImage({ buffer, uploadInfo, fileName, signal: options.signal });
+              if (!uploaded?.ok) throw new Error('Stage 2 UploadImage 未确认成功');
+              if (typeof options.onBeforeRequest === 'function') options.onBeforeRequest();
+              const committed = await adapter.commitImageUpload({
+                sessionKey: uploadInfo.sessionKey,
+                storeUri: uploadInfo.storeUri,
+                signal: options.signal,
+              });
+              if (!committed?.committed || !committed.url) throw new Error('Stage 3 CommitImageUpload 未返回最终 URL');
+              if (!dryRun) await cache.set(hash, { url: committed.url, storeUri: uploadInfo.storeUri });
+              return committed.url;
+            })().finally(() => {
+              inFlightByHash.delete(hash);
+            });
+            inFlightByHash.set(hash, uploadTask);
+          }
+          const finalUrl = await uploadTask;
+          urlMap[src] = finalUrl;
+          results.push({
+            src,
+            status: dryRun ? 'simulated' : reusedInFlight ? 'cache_hit' : 'uploaded',
+            url: finalUrl,
+            hash,
           });
-          if (!committed?.committed || !committed.url) throw new Error('Stage 3 CommitImageUpload 未返回最终 URL');
-          urlMap[src] = committed.url;
-          if (!dryRun) await cache.set(hash, { url: committed.url, storeUri: uploadInfo.storeUri });
-          results.push({ src, status: dryRun ? 'simulated' : 'uploaded', url: committed.url, hash });
         } catch (err) {
           if (err instanceof AuthError) throw err;
           results.push({ src, status: 'failed', hash, error: redactSecrets(err?.message || String(err)) });
@@ -504,7 +557,7 @@ export function replaceImagePaths(body, urlMap) {
   for (const [localSrc, remoteUrl] of Object.entries(urlMap)) {
     const escaped = localSrc.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const regex = new RegExp(`(!\\[[^\\]]*\\]\\()${escaped}((?:\\s+"[^"]*")?\\))`, 'g');
-    out = out.replace(regex, `$1${remoteUrl}$2`);
+    out = out.replace(regex, (_, p1, p2) => `${p1}${remoteUrl}${p2}`);
   }
   return out;
 }

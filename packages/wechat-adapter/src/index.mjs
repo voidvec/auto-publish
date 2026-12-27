@@ -193,6 +193,13 @@ export function buildExternalWechatCommand(options = {}) {
 
 function defaultExecFile(command, args, { timeoutMs, signal, cwd }) {
   return new Promise((resolve, reject) => {
+    let onAbort = null;
+    const cleanup = () => {
+      if (signal && onAbort) {
+        signal.removeEventListener('abort', onAbort);
+        onAbort = null;
+      }
+    };
     const child = execFile(
       command,
       args,
@@ -204,6 +211,7 @@ function defaultExecFile(command, args, { timeoutMs, signal, cwd }) {
         shell: false,
       },
       (err, stdout, stderr) => {
+        cleanup();
         if (err) {
           err.stdout = stdout;
           err.stderr = stderr;
@@ -214,31 +222,42 @@ function defaultExecFile(command, args, { timeoutMs, signal, cwd }) {
       }
     );
     if (signal) {
-      const onAbort = () => {
+      onAbort = () => {
         try {
           child.kill('SIGTERM');
         } catch {
           // ignore
         }
       };
-      if (signal.aborted) onAbort();
-      else signal.addEventListener('abort', onAbort, { once: true });
+      if (signal.aborted) {
+        onAbort();
+        cleanup();
+      } else {
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
     }
   });
 }
+
+const WECHAT_IP_ERRCODE_PATTERN =
+  /"errcode"\s*:\s*40164\b|\berrcode\s*[:=]\s*40164\b|invalid\s*ip|not\s*in\s*whitelist|IP\s*白名单/i;
+const WECHAT_AUTH_ERRCODE_PATTERN =
+  /"errcode"\s*:\s*(?:40001|40013|40125)\b|\berrcode\s*[:=]\s*(?:40001|40013|40125)\b|invalid\s*(?:appid|appsecret|credential)|missing.*WECHAT_APP/i;
+const WECHAT_SUCCESS_OUTPUT_ERRCODE_PATTERN =
+  /"errcode"\s*:\s*(?:40164|40001|40013|40125)\b|\berrcode\s*[:=]\s*(?:40164|40001|40013|40125)\b/i;
 
 function classifyWechatExecError(err) {
   const combined = redactSecrets(
     [err?.message, err?.stderr, err?.stdout].filter(Boolean).join('\n')
   );
 
-  if (/40164|invalid\s*ip|not\s*in\s*whitelist|IP\s*白名单/i.test(combined)) {
+  if (WECHAT_IP_ERRCODE_PATTERN.test(combined)) {
     return new PolicyBlockedError(
       `微信公众号接口拒绝当前出口 IP（errcode 40164）：请在公众号后台添加 IP 白名单或改用 remote-api 模式。\n${combined.slice(0, 300)}`,
       [{ level: 'ERROR', code: 'WECHAT_IP_NOT_ALLOWLISTED', field: 'wechat', message: '出口 IP 不在微信公众号白名单内' }]
     );
   }
-  if (/40001|40013|40125|invalid\s*(appid|appsecret|credential)|missing.*WECHAT_APP/i.test(combined)) {
+  if (WECHAT_AUTH_ERRCODE_PATTERN.test(combined)) {
     return new AuthError(`微信公众号 API 凭据无效或缺失：${combined.slice(0, 300)}`, {
       code: 'WECHAT_AUTH_FAILED',
     });
@@ -249,7 +268,7 @@ function classifyWechatExecError(err) {
       { code: 'WECHAT_SKILL_NOT_FOUND', exitCode: EXIT_CODES.ERROR }
     );
   }
-  if (err?.killed || err?.signal === 'SIGTERM' || /ETIMEDOUT|timeout|timed\s*out/i.test(combined)) {
+  if (err?.killed || err?.signal === 'SIGTERM' || err?.code === 'ETIMEDOUT' || /\bETIMEDOUT\b/i.test(combined)) {
     return new ReconcileRequiredError(
       '微信公众号草稿推送超时，远端草稿箱可能已生成草稿，已转入 PENDING_RECONCILE 禁止盲目重推。',
       { code: 'WECHAT_TIMEOUT_RECONCILE' }
@@ -331,7 +350,7 @@ export class WechatDraftAdapter {
     }
 
     const combinedOut = `${execOut?.stdout || ''}\n${execOut?.stderr || ''}`;
-    if (/40164|40001|40125/.test(combinedOut) && /error|fail|errcode/i.test(combinedOut)) {
+    if (WECHAT_SUCCESS_OUTPUT_ERRCODE_PATTERN.test(combinedOut)) {
       throw classifyWechatExecError({ message: combinedOut });
     }
 

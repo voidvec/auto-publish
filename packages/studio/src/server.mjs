@@ -15,9 +15,24 @@ function parseCookies(cookieHeader = '') {
   for (const part of String(cookieHeader).split(';')) {
     const idx = part.indexOf('=');
     if (idx === -1) continue;
-    out[part.slice(0, idx).trim()] = decodeURIComponent(part.slice(idx + 1).trim());
+    const key = part.slice(0, idx).trim();
+    const rawVal = part.slice(idx + 1).trim();
+    if (!key) continue;
+    try {
+      out[key] = decodeURIComponent(rawVal);
+    } catch {
+      out[key] = rawVal;
+    }
   }
   return out;
+}
+
+function safeTokenEqual(provided, expected) {
+  if (typeof provided !== 'string' || typeof expected !== 'string') return false;
+  const a = Buffer.from(provided, 'utf8');
+  const b = Buffer.from(expected, 'utf8');
+  if (a.length !== b.length || a.length === 0) return false;
+  return crypto.timingSafeEqual(a, b);
 }
 
 async function readJsonBody(req, maxBytes = 1024 * 1024) {
@@ -25,7 +40,11 @@ async function readJsonBody(req, maxBytes = 1024 * 1024) {
   let total = 0;
   for await (const chunk of req) {
     total += chunk.length;
-    if (total > maxBytes) throw new Error('请求体过大');
+    if (total > maxBytes) {
+      const err = new Error('请求体过大');
+      err.httpStatus = 413;
+      throw err;
+    }
     chunks.push(chunk);
   }
   if (chunks.length === 0) return {};
@@ -75,9 +94,9 @@ export function createStudioServer(options = {}) {
 
   const isAuthorized = (req) => {
     const headerToken = req.headers['x-studio-token'];
-    if (headerToken && headerToken === studioToken) return true;
+    if (safeTokenEqual(headerToken, studioToken)) return true;
     const cookies = parseCookies(req.headers.cookie);
-    if (cookies.studio_token && cookies.studio_token === studioToken) return true;
+    if (safeTokenEqual(cookies.studio_token, studioToken)) return true;
     return false;
   };
 
@@ -94,7 +113,7 @@ export function createStudioServer(options = {}) {
 
       if (method === 'GET' && url.pathname === '/') {
         const queryToken = url.searchParams.get('token');
-        if (queryToken && queryToken === studioToken) {
+        if (safeTokenEqual(queryToken, studioToken)) {
           res.writeHead(302, {
             Location: '/',
             'Set-Cookie': `studio_token=${encodeURIComponent(studioToken)}; HttpOnly; SameSite=Strict; Path=/`,
@@ -321,14 +340,22 @@ export function createStudioServer(options = {}) {
     } catch (err) {
       const diag = diagnosePublishError(err);
       const httpStatus =
-        err?.exitCode === EXIT_CODES.POLICY_BLOCKED
-          ? 400
-          : err?.exitCode === EXIT_CODES.AUTH_FAILED
-            ? 401
-            : 500;
+        typeof err?.httpStatus === 'number'
+          ? err.httpStatus
+          : err instanceof SyntaxError
+            ? 400
+            : err?.exitCode === EXIT_CODES.POLICY_BLOCKED
+              ? 400
+              : err?.exitCode === EXIT_CODES.AUTH_FAILED
+                ? 401
+                : err?.exitCode === EXIT_CODES.RATE_LIMITED
+                  ? 429
+                  : err?.exitCode === EXIT_CODES.RECONCILE_REQUIRED
+                    ? 409
+                    : 500;
       sendJson(res, httpStatus, {
         ok: false,
-        error: diag.errorCode,
+        error: err instanceof SyntaxError ? 'INVALID_JSON' : diag.errorCode,
         message: redactSecrets(err?.message || String(err)),
         diagnosis: diag,
       });
