@@ -961,7 +961,10 @@ function renderSourcesEditor() {
 }
 
 function addSourceRow() {
-  state.editableSources.push({ id: `source-${state.editableSources.length + 1}`, name: '新文章目录', root: '', enabled: true });
+  const used = new Set(state.editableSources.map((s) => String(s.id || '').trim()));
+  let n = state.editableSources.length + 1;
+  while (used.has(`source-${n}`)) n += 1;
+  state.editableSources.push({ id: `source-${n}`, name: '新文章目录', root: '', enabled: true });
   renderSourcesEditor();
 }
 

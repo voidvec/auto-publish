@@ -123,11 +123,22 @@ export async function resolveArticleBySourceKey(sources, sourceKey) {
   if (idx <= 0) return null;
   const sourceId = sourceKey.slice(0, idx);
   const relPosix = sourceKey.slice(idx + 1);
-  const src = sources.find((s) => s.id === sourceId);
-  if (!src || !src.root) return null;
+  const matchedSources = sources.filter((s) => s.id === sourceId && s.root);
+  if (matchedSources.length === 0) return null;
 
-  const candidatePath = path.resolve(src.root, ...relPosix.split('/'));
   const allowedRoots = sources.map((s) => s.root).filter(Boolean);
-  const { realTarget } = await assertPathWithinRoots(candidatePath, allowedRoots);
-  return { source: src, sourceKey, sourcePath: realTarget };
+  let chosenSrc = matchedSources[0];
+  let chosenPath = path.resolve(chosenSrc.root, ...relPosix.split('/'));
+  if (matchedSources.length > 1) {
+    for (const s of matchedSources) {
+      const p = path.resolve(s.root, ...relPosix.split('/'));
+      if (existsSync(p)) {
+        chosenSrc = s;
+        chosenPath = p;
+        break;
+      }
+    }
+  }
+  const { realTarget } = await assertPathWithinRoots(chosenPath, allowedRoots);
+  return { source: chosenSrc, sourceKey, sourcePath: realTarget };
 }

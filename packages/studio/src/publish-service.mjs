@@ -391,14 +391,25 @@ export class PublishService {
 
   async updateSettings(patch = {}) {
     if (Array.isArray(patch.sources)) {
+      const usedIds = new Set();
       const cleaned = patch.sources
         .filter((s) => s && String(s.root || '').trim())
-        .map((s, idx) => ({
-          id: String(s.id || `source-${idx + 1}`).trim(),
-          name: String(s.name || s.id || `目录 ${idx + 1}`).trim(),
-          root: expandHome(String(s.root).trim()),
-          enabled: s.enabled !== false,
-        }));
+        .map((s, idx) => {
+          const baseId = String(s.id || `source-${idx + 1}`).trim() || `source-${idx + 1}`;
+          let uniqueId = baseId;
+          let suffix = 2;
+          while (usedIds.has(uniqueId)) {
+            uniqueId = `${baseId}-${suffix}`;
+            suffix += 1;
+          }
+          usedIds.add(uniqueId);
+          return {
+            id: uniqueId,
+            name: String(s.name || uniqueId || `目录 ${idx + 1}`).trim(),
+            root: expandHome(String(s.root).trim()),
+            enabled: s.enabled !== false,
+          };
+        });
       this.store.setSetting('sources', cleaned);
     }
     if (patch.paths && typeof patch.paths === 'object') {
