@@ -15,10 +15,10 @@ description: 多平台（掘金 / 知乎 / CSDN / 微信公众号 / Dev.to）安
       "command": "node",
       "args": [
         "--env-file-if-exists=.env",
-        "D:/work/development/Repos/auto-publish/packages/cli/bin/pub.mjs",
+        "<path-to-auto-publish>/packages/cli/bin/pub.mjs",
         "mcp"
       ],
-      "cwd": "D:/work/development/Repos/auto-publish"
+      "cwd": "<path-to-auto-publish>"
     }
   }
 }
@@ -26,7 +26,7 @@ description: 多平台（掘金 / 知乎 / CSDN / 微信公众号 / Dev.to）安
 
 也可以在仓库根目录直接运行 `npm run mcp`。
 
-## 2. 开放给 Agent 的 6 个 MCP 工具
+## 2. 开放给 Agent 的 8 个 MCP 工具
 
 | 工具名 | 用途 | 关键约束 |
 | --- | --- | --- |
@@ -35,7 +35,9 @@ description: 多平台（掘金 / 知乎 / CSDN / 微信公众号 / Dev.to）安
 | `studio_preview_draft` | 对指定 `sourceKey` 执行合规预检与编译，返回 `previewHashes` 与告警/错误 | 推草稿前**必须先调用** |
 | `studio_push_draft` | 将文章推送到目标平台草稿箱（支持单篇或 `items[]` 串行批量） | **强制传入 `previewHashes`**；单次批量上限 **5 篇**；强制草稿模式，剥离 `allowUpdatePublished` |
 | `studio_get_batch_status` | 查询 `batchId` 下各平台进度、`draft_url` 与诊断信息 | 与 WebUI 实时共享 SQLite |
-| `studio_list_records` | 查询发版记录台账（可按 `platform` / `state` 过滤） | 返回草稿直达链接供人工终审 |
+| `studio_list_records` | 查询发版记录台账（可按 `platform` / `state` 过滤，含 Phase B 平台） | 返回草稿直达链接供人工终审 |
+| `studio_export_hexo_draft` | 将文章安全导出到本地 Hexo 仓库 `source/_drafts/` | **默认 `dryRun: true`**；服务端硬编码 `force: false`，禁止覆盖磁盘已修改草稿 |
+| `studio_generate_copypack` | 生成 Medium / Reddit / Hacker News 半自动发布包与合规检查 | **严格离线只读**（禁止外网探活），不修改原稿 |
 
 ## 3. 标准对话式发布流程（严格两步走）
 
@@ -54,5 +56,6 @@ description: 多平台（掘金 / 知乎 / CSDN / 微信公众号 / Dev.to）安
 - 处理 `PENDING_RECONCILE`（一键分页对账、勾选候选草稿绑定、或确认未生成后解锁重推）
 - 解绑已失效（404）的远端 `draft_id`
 - 覆盖远端已公开发布的文章（`allowUpdatePublished`）
+- 强制覆盖磁盘已修改的 Hexo 草稿（`force: true`）、人工登记外链与 Dev.to Canonical 强制回填
 - 修改源目录沙箱路径、超时预算或平台默认设置
 - 任何形式的公开发布（`published: true`）

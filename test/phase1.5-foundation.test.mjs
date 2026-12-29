@@ -89,7 +89,7 @@ test('SqliteStore (WAL)：实体主键 (platform, source_key) 改字不丢 draft
 
   storeA.close();
   storeB.close();
-  await fs.rm(tmpDir, { recursive: true, force: true });
+  await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }).catch(() => {});
 });
 
 test('wechatsync-bridge：不传 -t 命令行参数、标题写入编译稿且支持桥接失联诊断码', async () => {
@@ -137,7 +137,7 @@ test('wechatsync-bridge：不传 -t 命令行参数、标题写入编译稿且�
     (err) => err.code === 'WECHATSYNC_BRIDGE_UNREACHABLE' && err.exitCode === EXIT_CODES.RECONCILE_REQUIRED
   );
 
-  await fs.rm(tmpDir, { recursive: true, force: true });
+  await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }).catch(() => {});
 });
 
 test('JuejinDraftWriter：创建草稿遇 HTTP 502 直接转 PENDING_RECONCILE 且禁止重试', async () => {
@@ -197,7 +197,7 @@ test('sandbox：目录越权拦截与图片魔数校验', async () => {
     (err) => err instanceof PolicyBlockedError && err.exitCode === EXIT_CODES.POLICY_BLOCKED
   );
 
-  await fs.rm(tmpDir, { recursive: true, force: true });
+  await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }).catch(() => {});
 });
 
 test('ActionableDiagnosis：高频故障全部输出友好中文步骤与快捷动作', () => {

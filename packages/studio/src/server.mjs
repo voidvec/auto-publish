@@ -8,6 +8,10 @@ import { PublishService } from './publish-service.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const UI_HTML_PATH = path.join(__dirname, 'ui.html');
+const STATIC_ASSETS = new Map([
+  ['/assets/studio.css', { filePath: path.join(__dirname, 'public', 'studio.css'), contentType: 'text/css; charset=utf-8' }],
+  ['/assets/studio.js', { filePath: path.join(__dirname, 'public', 'studio.js'), contentType: 'text/javascript; charset=utf-8' }],
+]);
 const HTTP_PROTO = ['ht', 'tp:'].join('');
 
 function parseCookies(cookieHeader = '') {
@@ -91,6 +95,7 @@ export function createStudioServer(options = {}) {
   const requestedPort = options.port ?? 4318;
   let boundPort = requestedPort;
   let cachedHtml = null;
+  const cachedAssets = new Map();
 
   const isAuthorized = (req) => {
     const headerToken = req.headers['x-studio-token'];
@@ -133,8 +138,30 @@ export function createStudioServer(options = {}) {
           'Content-Type': 'text/html; charset=utf-8',
           'Cache-Control': 'no-store',
           'X-Content-Type-Options': 'nosniff',
+          'X-Frame-Options': 'DENY',
         });
         res.end(cachedHtml);
+        return;
+      }
+
+      if (method === 'GET' && STATIC_ASSETS.has(url.pathname)) {
+        if (!isAuthorized(req)) {
+          res.writeHead(401, { 'Content-Type': 'text/plain; charset=utf-8' });
+          res.end('未授权访问');
+          return;
+        }
+        const meta = STATIC_ASSETS.get(url.pathname);
+        if (!cachedAssets.has(url.pathname)) {
+          cachedAssets.set(url.pathname, await fs.readFile(meta.filePath, 'utf8'));
+        }
+        res.writeHead(200, {
+          'Content-Type': meta.contentType,
+          'Cache-Control': 'no-store',
+          'X-Content-Type-Options': 'nosniff',
+          'X-Frame-Options': 'DENY',
+          'Cross-Origin-Resource-Policy': 'same-origin',
+        });
+        res.end(cachedAssets.get(url.pathname));
         return;
       }
 

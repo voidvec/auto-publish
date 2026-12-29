@@ -146,11 +146,13 @@ test('Adversarial Fix P0-2: MCP 批量推送遇 AUTH_FAILED 立即熔断跳过�
   }
 });
 
-test('Adversarial Fix P0-3 & P1-4: ui.html 不含动态内联 onclick 拼接且隔离 Dev.to 标签输入框', async () => {
+test('Adversarial Fix P0-3 & P1-4: ui.html 与 studio.js 不含动态内联 onclick 拼接且隔离 Dev.to 标签输入框', async () => {
   const uiHtml = await fs.readFile(path.resolve(process.cwd(), 'packages', 'studio', 'src', 'ui.html'), 'utf8');
-  assert.equal(/onclick="[^"]*\$\{esc\(/.test(uiHtml), false, '不得在 onclick 中直接拼接 ${esc(...)}');
-  assert.ok(uiHtml.includes('id="ov-devto-tags"'), '应存在独立的 Dev.to 英文标签输入框');
-  assert.ok(uiHtml.includes("document.addEventListener('click'"), '应使用统一事件委托处理点击');
+  const studioJs = await fs.readFile(path.resolve(process.cwd(), 'packages', 'studio', 'src', 'public', 'studio.js'), 'utf8');
+  assert.equal(/onclick="[^"]*\$\{esc\(/.test(uiHtml), false, 'ui.html 不得在 onclick 中直接拼接 ${esc(...)}');
+  assert.equal(/onclick="[^"]*\$\{esc\(/.test(studioJs), false, 'studio.js 不得在 onclick 中直接拼接 ${esc(...)}');
+  assert.ok(studioJs.includes('id="ov-devto-tags"'), '应存在独立的 Dev.to 英文标签输入框');
+  assert.ok(studioJs.includes("document.addEventListener('click'"), '应使用统一事件委托处理点击');
 });
 
 test('Adversarial Fix P1-6 & P2-9: Retry-After HTTP-Date、URL /edit 拼接与商业软话术告警', async () => {

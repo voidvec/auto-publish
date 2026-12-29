@@ -188,6 +188,67 @@ function defaultSpawnWechatsync(command, args, { env, timeoutMs, signal }) {
   });
 }
 
+const COMPILED_CACHE_FILE_PATTERN = /^(zhihu|csdn|juejin|wechat)-[a-f0-9]{16}\.md$/;
+
+/**
+ * Safely prune stale compiled markdown files in `.cache/compiled/`.
+ * - Never deletes `excludeFileName` or files newer than `minKeepAgeMs` (protects in-flight jobs).
+ * - Uses `lstat` to skip symlinks and non-regular files, and strictly matches our generated filename pattern.
+ */
+export async function pruneCompiledCache(compiledDir, options = {}) {
+  const {
+    maxFiles = 50,
+    maxAgeMs = 7 * 24 * 60 * 60 * 1000,
+    minKeepAgeMs = 10 * 60 * 1000,
+    excludeFileName = null,
+    nowMs = Date.now(),
+  } = options;
+  if (!compiledDir) return { deleted: 0, kept: 0 };
+
+  let entries;
+  try {
+    entries = await fs.readdir(compiledDir, { withFileTypes: true });
+  } catch {
+    return { deleted: 0, kept: 0 };
+  }
+
+  const candidates = [];
+  for (const ent of entries) {
+    if (!COMPILED_CACHE_FILE_PATTERN.test(ent.name)) continue;
+    const fullPath = path.join(compiledDir, ent.name);
+    let st;
+    try {
+      st = await fs.lstat(fullPath);
+    } catch {
+      continue;
+    }
+    if (!st.isFile() || st.isSymbolicLink()) continue;
+    candidates.push({ name: ent.name, fullPath, mtimeMs: st.mtimeMs });
+  }
+
+  candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
+
+  let deleted = 0;
+  let kept = 0;
+  for (let i = 0; i < candidates.length; i += 1) {
+    const item = candidates[i];
+    const ageMs = nowMs - item.mtimeMs;
+    const isProtected = item.name === excludeFileName || ageMs < minKeepAgeMs;
+    const shouldEvict = !isProtected && (ageMs > maxAgeMs || i >= maxFiles);
+    if (shouldEvict) {
+      try {
+        await fs.unlink(item.fullPath);
+        deleted += 1;
+      } catch {
+        kept += 1;
+      }
+    } else {
+      kept += 1;
+    }
+  }
+  return { deleted, kept };
+}
+
 /**
  * Thin external bridge runner for `@wechatsync/cli` (zero GPL-3.0 source bundled).
  * - Always writes compiled content (including `# title` H1) to `.cache/compiled/` so original Markdown is untouched.
@@ -241,13 +302,13 @@ export async function runWechatsyncDraft(options = {}) {
 
   await fs.mkdir(compiledDir, { recursive: true });
   const cleanTitle = String(title || '').replace(/\r?\n+/g, ' ').trim();
-  const normalizedContent = String(content || '').replace(/\r\n/g, '\n');
+  const normalizedContent = String(content || '').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
   let finalMarkdown = normalizedContent;
   if (cleanTitle) {
     if (/^\s*#\s+[^\n]*/.test(normalizedContent)) {
-      finalMarkdown = normalizedContent.replace(/^\s*#\s+[^\n]*/, `# ${cleanTitle}`);
-    } else if (/^\s*@\[toc\]\s*\n+#\s+[^\n]*/i.test(normalizedContent)) {
-      const rest = normalizedContent.replace(/^\s*@\[toc\]\s*\n+#\s+[^\n]*\n*/i, '');
+      finalMarkdown = normalizedContent.replace(/^\s*#\s+[^\n]*/, () => `# ${cleanTitle}`);
+    } else if (/^\s*@\[toc\][ \t]*\n+\s*#\s+[^\n]*/i.test(normalizedContent)) {
+      const rest = normalizedContent.replace(/^\s*@\[toc\][ \t]*\n+\s*#\s+[^\n]*\n*/i, '');
       finalMarkdown = `# ${cleanTitle}\n\n@[toc]\n\n${rest}`;
     } else {
       finalMarkdown = `# ${cleanTitle}\n\n${normalizedContent}`;
@@ -258,11 +319,16 @@ export async function runWechatsyncDraft(options = {}) {
   const invocation = resolveDirectNodeCliInvocation(compiledPath, platform);
   const childEnv = { ...process.env, WECHATSYNC_TOKEN: String(token).trim() };
   delete childEnv.MCP_TOKEN;
-  const result = await execImpl(invocation.command, invocation.args, {
-    env: childEnv,
-    timeoutMs,
-    signal,
-  });
+  let result;
+  try {
+    result = await execImpl(invocation.command, invocation.args, {
+      env: childEnv,
+      timeoutMs,
+      signal,
+    });
+  } finally {
+    await pruneCompiledCache(compiledDir, { excludeFileName: path.basename(compiledPath) }).catch(() => {});
+  }
 
   const combined = `${result.stdout || ''}\n${result.stderr || ''}`;
   const combinedWithoutUrls = combined.replace(URL_EXTRACT_PATTERN, '');

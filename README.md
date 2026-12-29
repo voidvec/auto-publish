@@ -16,15 +16,17 @@ auto-publish/
 │   ├── publisher-core/           # 通用底座（错误码、脱敏、沙箱、Frontmatter 解析、SQLite WAL 台账、租约/熔断锁、Wechatsync 桥、诊断）
 │   ├── juejin/                   # 掘金实盘适配器（分类/标签白名单、草稿写入、ImageX 5 步 SigV4 图床上传）
 │   ├── devto/                    # Dev.to 海外实盘适配器（canonical/series/tags/AI 声明校验、模板保护、分页对账）
+│   ├── hexo/                     # Hexo 自有博客安全草稿导出器（原子 wx 写入、防路径穿越/保留名、disableNunjucks）
+│   ├── copypack/                 # Medium / Reddit / Hacker News 半自动发布包与外链白名单校验
 │   ├── wechat-adapter/           # 微信公众号薄壳实盘封装（自动探测本机 baoyu-post-to-wechat skill，api/browser 模式）
 │   ├── zhihu/                    # 知乎适配器 + 两跳外链白名单 + Wechatsync 桥接契约
-│   ├── csdn/                     # CSDN 适配器 + 顶部 <!-- --> 注释剥离 + --enable-toc + Wechatsync 桥接契约
-│   ├── studio/                   # 本地 WebUI 控制台（127.0.0.1 + Token）+ PublishService 编排 + Phase 3 stdio MCP Server
-│   └── cli/                      # 统一总入口 `pub <platform|studio|mcp> ...`
-├── policies/                     # common / juejin / zhihu / csdn / wechat / devto 合规规则
+│   ├── csdn/                     # CSDN 适配器 + 加权标题长度校验 + 顶部 <!-- --> 注释剥离 + --enable-toc + Wechatsync 桥接
+│   ├── studio/                   # 本地 WebUI 控制台（127.0.0.1 + Token + 独立静态资源）+ PublishService 编排 + stdio MCP Server
+│   └── cli/                      # 统一总入口 `pub <platform|hexo|copypack|studio|mcp> ...`
+├── policies/                     # common / juejin / zhihu / csdn / wechat / devto / copypack 合规规则
 ├── skills/auto-publish/SKILL.md  # Agent MCP 操作手册与权限红线
 ├── examples/                     # 脱敏配置模板（EXTEND / MCP client）
-└── test/                         # 跨平台契约、Phase 1~3 / Phase A、ImageX、WeChat 与对抗修复测试
+└── test/                         # 跨平台契约、Phase 1~3 / Phase A~B、ImageX、WeChat、Wechatsync 与对抗修复测试
 ```
 
 ## 统一 Exit Code 约定（0 ~ 5）
@@ -53,14 +55,14 @@ npm run smoke
 # 4. 启动本地 Studio WebUI（仅监听 127.0.0.1:4318，自动读取 .env）
 npm run studio
 
-# 5. 启动 stdio MCP Server（仅暴露 6 个安全工具，高危操作限 WebUI 人工执行）
+# 5. 启动 stdio MCP Server（仅暴露 8 个安全工具，高危操作限 WebUI 人工执行）
 npm run mcp
 ```
 
 ## 安全与权限边界（MCP vs WebUI）
 
-- **MCP（Agent 可调用）**：`studio_list_articles`、`studio_probe_platforms`、`studio_preview_draft`、`studio_push_draft`（强制携带 `previewHashes`、单次批量上限 5 篇且串行、强制草稿模式）、`studio_get_batch_status`、`studio_list_records`。
-- **仅限 WebUI 人工操作**：解锁平台熔断锁（`LOCKED`）、处理 `PENDING_RECONCILE` 分页对账、解绑已失效 `draft_id`、覆盖已公开发布文章、修改源目录沙箱路径与默认设置。
+- **MCP（Agent 可调用）**：`studio_list_articles`、`studio_probe_platforms`、`studio_preview_draft`、`studio_push_draft`（强制携带 `previewHashes`、单次批量上限 5 篇且串行、强制草稿模式）、`studio_get_batch_status`、`studio_list_records`、`studio_export_hexo_draft`（默认 `dryRun: true`、禁止 `force` 覆盖）、`studio_generate_copypack`（严格离线只读）。
+- **仅限 WebUI 人工操作**：解锁平台熔断锁（`LOCKED`）、处理 `PENDING_RECONCILE` 分页对账、解绑已失效 `draft_id`、覆盖已公开发布文章、人工登记外链、Dev.to Canonical 强制回填、修改源目录沙箱路径与默认设置。
 
 ## Windows Git Bash 注意事项
 

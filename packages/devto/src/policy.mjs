@@ -99,19 +99,76 @@ export async function probeCanonicalUrl(canonicalUrl, expectedTitle = '', option
     return { ok: false, reason: 'NON_HTTPS', message: 'Canonical URL 必须使用 https 协议' };
   }
 
+  const maxBodyBytes = options.maxBodyBytes ?? 256 * 1024;
+  const maxRedirects = 2;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetchImpl(canonicalUrl, {
-      method: 'GET',
-      redirect: 'follow',
-      signal: controller.signal,
-    });
-    if (res.status < 200 || res.status >= 300) {
-      return { ok: false, status: res.status, reason: 'HTTP_NON_2XX', message: `Canonical URL 返回 HTTP ${res.status}` };
+    let currentUrl = canonicalUrl;
+    let res = null;
+    for (let hop = 0; hop <= maxRedirects; hop += 1) {
+      res = await fetchImpl(currentUrl, {
+        method: 'GET',
+        redirect: 'manual',
+        signal: controller.signal,
+      });
+      if (res.status >= 300 && res.status < 400) {
+        const loc = res.headers?.get?.('location');
+        if (!loc || hop === maxRedirects) {
+          return {
+            ok: false,
+            status: res.status,
+            reason: 'REDIRECT_BLOCKED',
+            message: `Canonical URL 返回重定向（HTTP ${res.status}），已拒绝跟随过多或无效重定向`,
+          };
+        }
+        let nextUrl;
+        try {
+          nextUrl = new URL(loc, currentUrl);
+        } catch {
+          return { ok: false, status: res.status, reason: 'REDIRECT_BLOCKED', message: '重定向目标 URL 非法' };
+        }
+        if (nextUrl.protocol !== 'https:' || nextUrl.origin.toLowerCase() !== parsed.origin.toLowerCase()) {
+          return {
+            ok: false,
+            status: res.status,
+            reason: 'REDIRECT_CROSS_ORIGIN',
+            message: `Canonical URL 试图跨源或降级重定向至 ${nextUrl.origin}，已按安全策略拦截`,
+          };
+        }
+        currentUrl = nextUrl.toString();
+        continue;
+      }
+      break;
+    }
+
+    if (!res || res.status < 200 || res.status >= 300) {
+      return { ok: false, status: res?.status, reason: 'HTTP_NON_2XX', message: `Canonical URL 返回 HTTP ${res?.status}` };
     }
     const cfMitigated = String(res.headers?.get?.('cf-mitigated') || '').toLowerCase();
-    const rawHtml = await res.text();
+    let rawHtml = '';
+    if (res.body && typeof res.body.getReader === 'function') {
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder('utf-8', { fatal: false });
+      let received = 0;
+      try {
+        while (received < maxBodyBytes) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          const remaining = maxBodyBytes - received;
+          const slice = value.byteLength > remaining ? value.subarray(0, remaining) : value;
+          rawHtml += decoder.decode(slice, { stream: true });
+          received += slice.byteLength;
+          if (received >= maxBodyBytes) break;
+        }
+        rawHtml += decoder.decode();
+      } finally {
+        await reader.cancel().catch(() => {});
+      }
+    } else {
+      const fullText = await res.text();
+      rawHtml = fullText.slice(0, maxBodyBytes);
+    }
     const headEndIdx = rawHtml.search(/<\/head>/i);
     const html = headEndIdx > 0 ? rawHtml.slice(0, Math.min(headEndIdx + 7, 131_072)) : rawHtml.slice(0, 131_072);
 

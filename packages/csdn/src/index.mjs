@@ -32,6 +32,59 @@ export function stripLeadingHtmlComments(markdown) {
 }
 
 /**
+ * Compute CSDN weighted title length: ASCII code points (<= 127) count as 1, non-ASCII count as 2.
+ * Uses codePointAt(0) over Unicode code point iteration so surrogate pairs (emoji / CJK ext) are counted accurately.
+ * @param {string} title
+ * @returns {number}
+ */
+export function computeWeightedTitleLength(title) {
+  const normalized = String(title || '').replace(/\r?\n+/g, ' ').trim();
+  let weighted = 0;
+  for (const ch of normalized) {
+    weighted += (ch.codePointAt(0) ?? 0) > 127 ? 2 : 1;
+  }
+  return weighted;
+}
+
+/**
+ * Validate CSDN article title against character and weighted-length limits.
+ * Shared by both Studio preflight and `pub csdn` CLI.
+ */
+export function validateCsdnTitle(title, limits = {}) {
+  const maxTitle = limits?.maxTitleLength || 100;
+  const maxWeighted = limits?.maxTitleWeightedLength || 100;
+  const normalized = String(title || '').replace(/\r?\n+/g, ' ').trim();
+  const weightedLen = computeWeightedTitleLength(normalized);
+  const issues = [];
+
+  if (!normalized) {
+    issues.push({
+      level: 'ERROR',
+      code: 'CSDN_TITLE_MISSING',
+      field: 'title',
+      message: 'CSDN 文章标题不能为空',
+    });
+  } else if (normalized.length > maxTitle || weightedLen > maxWeighted) {
+    issues.push({
+      level: 'ERROR',
+      code: 'CSDN_TITLE_TOO_LONG',
+      field: 'title',
+      message: `CSDN 标题过长（当前 ${normalized.length} 字符 / 加权长度 ${weightedLen}，CSDN 上限为 ${maxWeighted} 加权字符，即约 50 个汉字或 100 个英文字符），请精简标题后再推`,
+    });
+  }
+
+  return {
+    ok: issues.length === 0,
+    title: normalized,
+    length: normalized.length,
+    weightedLength: weightedLen,
+    maxTitle,
+    maxWeighted,
+    issues,
+  };
+}
+
+/**
  * Optionally prepend CSDN @[toc] directive when --enable-toc is requested.
  */
 export function prepareCsdnMarkdown(markdown, options = {}) {

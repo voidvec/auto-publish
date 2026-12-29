@@ -37,7 +37,7 @@ import {
   replaceImagePaths,
 } from '../../juejin/src/imagex/index.mjs';
 import { ZhihuDraftAdapter, findDisallowedZhihuLinks } from '@auto-publish/zhihu';
-import { CsdnDraftAdapter, prepareCsdnMarkdown } from '@auto-publish/csdn';
+import { CsdnDraftAdapter, prepareCsdnMarkdown, validateCsdnTitle } from '@auto-publish/csdn';
 import {
   WechatDraftAdapter,
   detectBaoyuWechatSkillDir,
@@ -49,104 +49,30 @@ import {
   prepareDevtoBody,
   normalizeDevtoTags,
   probeCanonicalUrl,
-} from '../../devto/src/index.mjs';
-import {
-  exportHexoDraft,
-  suggestSlugFromArticle,
-} from '../../hexo/src/index.mjs';
-import {
-  PHASE_B_PLATFORMS,
-  buildCopyPack,
-  validateManualRegisteredUrl,
-} from '../../copypack/src/index.mjs';
+} from '@auto-publish/devto';
+import { PHASE_B_PLATFORMS } from '@auto-publish/copypack';
+import { suggestSlugFromArticle } from '@auto-publish/hexo';
 import {
   loadSourcesConfig,
   scanSourceArticles,
   resolveArticleBySourceKey,
   inferRecommendedPlatforms,
 } from './sources.mjs';
-
-const SUPPORTED_PLATFORMS = ['juejin', 'zhihu', 'csdn', 'wechat', 'devto'];
-const JUEJIN_PROBE_URL = 'https://api.juejin.cn/user_api/v1/user/get';
-const ALLOWED_BROWSER_HOSTS = [
-  'juejin.cn',
-  'zhihu.com',
-  'csdn.net',
-  'mp.weixin.qq.com',
-  'dev.to',
-];
-
-function validateAllowedBrowserUrl(rawUrl) {
-  if (!rawUrl || !String(rawUrl).trim()) return null;
-  let parsed;
-  try {
-    parsed = new URL(String(rawUrl).trim());
-  } catch {
-    throw new PolicyBlockedError(`非法目标链接：${rawUrl}`);
-  }
-  if (parsed.protocol !== 'https:') {
-    throw new PolicyBlockedError(`仅允许打开 https 平台链接，拒绝协议：${parsed.protocol}`);
-  }
-  const host = parsed.hostname.toLowerCase();
-  const allowed = ALLOWED_BROWSER_HOSTS.some((d) => host === d || host.endsWith(`.${d}`));
-  if (!allowed) {
-    throw new PolicyBlockedError(`仅允许在独立浏览器中打开受信任创作平台域名，拒绝：${host}`);
-  }
-  return parsed.toString();
-}
-
-const DEFAULT_TIMEOUTS = Object.freeze({
-  probeMs: 5_000,
-  juejinWriteMs: 15_000,
-  wechatsyncMs: 45_000,
-  batchDeadlineMs: 180_000,
-});
-
-const DEFAULT_PLATFORM_DEFAULTS = Object.freeze({
-  juejin: { defaultCategory: '后端', defaultTags: [] },
-  zhihu: {
-    twoHopAllowlist: ['github.com/voidvec/*', 'blog.c0ding.cc', 'voidvec.github.io'],
-    defaultAiDisclosure: 'none',
-  },
-  csdn: {
-    stripLeadingComments: true,
-    enableTocDefault: false,
-    defaultColumn: '',
-  },
-  wechat: {
-    command: 'baoyu-post-to-wechat',
-    method: 'api',
-    theme: 'default',
-    color: '',
-    skillDir: '',
-    author: '',
-  },
-  devto: {
-    defaultSeries: '',
-    defaultTags: [],
-    defaultAiDisclosure: '',
-  },
-  hexo: {
-    hexoRepoDir: '',
-    blogCanonicalBaseUrl: 'https://blog.c0ding.cc',
-    permalinkPattern: 'posts/:abbrlink/',
-    disableNunjucksDefault: true,
-  },
-});
-
-function defaultChromeProfileDir() {
-  if (process.platform === 'win32') {
-    return 'D:\\work\\chrome-profiles\\publish-pilot';
-  }
-  return path.join(os.homedir(), '.auto-publish', 'chrome-profiles', 'publish-pilot');
-}
-
-function maskPreview(val) {
-  const s = String(val || '').trim();
-  if (!s) return null;
-  if (s.length <= 6) return '***';
-  return `${s.slice(0, 2)}***${s.slice(-2)}`;
-}
+import {
+  SUPPORTED_PLATFORMS,
+  JUEJIN_PROBE_URL,
+  validateAllowedBrowserUrl,
+  DEFAULT_TIMEOUTS,
+  DEFAULT_PLATFORM_DEFAULTS,
+  defaultChromeProfileDir,
+  maskPreview,
+} from './service/constants.mjs';
+import {
+  runExportToHexoDraft,
+  runGenerateCopyPack,
+  runRegisterManualPlatformUrl,
+  runBackfillDevtoCanonical,
+} from './service/phase-b.mjs';
 
 async function countMarkdownFilesQuick(dirPath, maxDepth = 4, depth = 0) {
   if (depth > maxDepth) return 0;
@@ -1119,25 +1045,8 @@ export class PublishService {
         }
         issues.push(...runProseComplianceChecks(compiled.body, policyCfg));
       } else if (platform === 'csdn') {
-        const maxTitle = policyCfg.limits?.maxTitleLength || 100;
-        const maxWeighted = policyCfg.limits?.maxTitleWeightedLength || 100;
-        const titleStr = String(compiled.title || '');
-        const weightedLen = [...titleStr].reduce((acc, ch) => acc + (ch.charCodeAt(0) > 127 ? 2 : 1), 0);
-        if (!titleStr.trim()) {
-          issues.push({
-            level: 'ERROR',
-            code: 'CSDN_TITLE_MISSING',
-            field: 'title',
-            message: 'CSDN 文章标题不能为空',
-          });
-        } else if (titleStr.length > maxTitle || weightedLen > maxWeighted) {
-          issues.push({
-            level: 'ERROR',
-            code: 'CSDN_TITLE_TOO_LONG',
-            field: 'title',
-            message: `CSDN 标题过长（当前 ${titleStr.length} 字符 / 加权长度 ${weightedLen}，CSDN 上限为 ${maxWeighted} 加权字符，即约 50 个汉字或 100 个英文字符），请在上方「元信息微调 → 标题」精简后再推`,
-          });
-        }
+        const titleCheck = validateCsdnTitle(compiled.title, policyCfg.limits);
+        issues.push(...titleCheck.issues);
         issues.push(...runProseComplianceChecks(compiled.body, policyCfg));
       } else if (platform === 'wechat') {
         const maxTitle = policyCfg.limits?.maxTitleLength || 64;
@@ -1409,7 +1318,10 @@ export class PublishService {
             : job.platform === 'wechat' && wxMethod === 'browser'
               ? ['wechat']
               : null;
-        const leaseMs = job.platform === 'wechat' ? Math.max(settings.timeouts.wechatsyncMs + 30_000, 75_000) : 30_000;
+        const leaseMs =
+          job.platform === 'wechat' || job.platform === 'zhihu' || job.platform === 'csdn'
+            ? Math.max(settings.timeouts.wechatsyncMs + 30_000, 75_000)
+            : 30_000;
         const claim = this.store.claimPushJob({
           jobId: job.job_id,
           batchId: job.batch_id,
@@ -1773,248 +1685,20 @@ export class PublishService {
     return res;
   }
 
-  async exportToHexoDraft({
-    sourceKey,
-    slug = '',
-    categories = null,
-    tags = null,
-    disableNunjucks = undefined,
-    force = false,
-    dryRun = false,
-  }) {
-    const settings = await this.getSettings();
-    const { sources } = await this.getSources();
-    const resolved = await resolveArticleBySourceKey(sources, sourceKey);
-    if (!resolved) {
-      throw new PublishCoreError(`未找到文章：${sourceKey}`, { exitCode: EXIT_CODES.ERROR });
-    }
-    const hexoCfg = settings.defaults.hexo || DEFAULT_PLATFORM_DEFAULTS.hexo;
-    const savedOv = this.store.getOverrides('hexo', sourceKey) || {};
-    const article = await loadMarkdownArticle(resolved.sourcePath, {
-      overrides: savedOv,
-      stripLeadingComments: true,
-    });
-    const finalSlug = slug || savedOv.slug || article.slug || suggestSlugFromArticle(article.title, path.basename(resolved.sourcePath));
-    const finalCategories = Array.isArray(categories) && categories.length > 0
-      ? categories
-      : article.categories || [];
-    const finalTags = Array.isArray(tags) && tags.length > 0
-      ? tags
-      : article.tags || [];
-    const existingRecord = this.store.getRecord('hexo', sourceKey);
-    let res;
-    try {
-      res = await exportHexoDraft({
-        hexoRepoDir: hexoCfg.hexoRepoDir,
-        sourceRoots: sources.map((s) => s.root).filter(Boolean),
-        blogCanonicalBaseUrl: hexoCfg.blogCanonicalBaseUrl,
-        permalinkPattern: hexoCfg.permalinkPattern || 'posts/:abbrlink/',
-        title: article.title,
-        body: article.body,
-        categories: finalCategories,
-        tags: finalTags,
-        description: article.briefContent,
-        slug: finalSlug,
-        abbrlink: article.abbrlink || existingRecord?.draft_id || '',
-        disableNunjucks: disableNunjucks !== undefined ? Boolean(disableNunjucks) : hexoCfg.disableNunjucksDefault !== false,
-        existingRecord,
-        force: Boolean(force),
-        dryRun: Boolean(dryRun),
-        images: article.images || [],
-      });
-    } catch (err) {
-      const exitCode = typeof err?.exitCode === 'number' ? err.exitCode : EXIT_CODES.ERROR;
-      this.store.appendAuditLog({
-        platform: 'hexo',
-        stage: exitCode === EXIT_CODES.POLICY_BLOCKED ? 'POLICY_BLOCKED' : 'FAILED',
-        exitCode,
-        message: redactSecrets(`Hexo 导出被拦截 (${finalSlug})：${err?.message || String(err)}`),
-      });
-      throw err;
-    }
-
-    if (!dryRun) {
-      this.store.upsertRecord({
-        platform: 'hexo',
-        source_key: sourceKey,
-        source_path: resolved.sourcePath,
-        title: article.title,
-        content_hash: res.writtenSha256,
-        state: SQLITE_STATES.DRAFT,
-        draft_id: res.abbrlink,
-        draft_url: res.canonicalUrl,
-        last_error: null,
-      });
-      this.store.appendAuditLog({
-        platform: 'hexo',
-        stage: 'HEXO_EXPORT',
-        exitCode: EXIT_CODES.OK,
-        message: `已导出 Hexo 草稿 ${res.relPath} (abbrlink=${res.abbrlink})`,
-      });
-    }
-    return res;
+  async exportToHexoDraft(options) {
+    return runExportToHexoDraft(this, options);
   }
 
-  async generateCopyPack({ sourceKey, overrides = {}, verifyLive = false }) {
-    const settings = await this.getSettings();
-    const { sources } = await this.getSources();
-    const resolved = await resolveArticleBySourceKey(sources, sourceKey);
-    if (!resolved) {
-      throw new PublishCoreError(`未找到文章：${sourceKey}`, { exitCode: EXIT_CODES.ERROR });
-    }
-    const hexoCfg = settings.defaults.hexo || DEFAULT_PLATFORM_DEFAULTS.hexo;
-    const hexoRec = this.store.getRecord('hexo', sourceKey);
-    const devtoOv = this.store.getOverrides('devto', sourceKey) || {};
-    const article = await loadMarkdownArticle(resolved.sourcePath, {
-      overrides: { ...devtoOv, ...(overrides || {}) },
-      stripLeadingComments: true,
-    });
-    const canonicalUrl = String(
-      overrides?.canonicalUrl || article.canonicalUrl || hexoRec?.article_url || hexoRec?.draft_url || ''
-    ).trim();
-    const policy = await loadPolicyConfig(this.policiesDir, 'copypack');
-    let canonicalProbe = null;
-    if (verifyLive && canonicalUrl) {
-      canonicalProbe = await probeCanonicalUrl(canonicalUrl, article.title, {
-        fetchImpl: this.fetchImpl,
-        timeoutMs: settings.timeouts.probeMs,
-      });
-    }
-    const packs = buildCopyPack(
-      { ...article, canonicalUrl },
-      {
-        policy,
-        blogCanonicalBaseUrl: hexoCfg.blogCanonicalBaseUrl,
-        canonicalProbe,
-      }
-    );
-    return {
-      sourceKey,
-      canonicalUrl,
-      canonicalProbe,
-      packs,
-      records: {
-        hexo: hexoRec,
-        medium: this.store.getRecord('medium', sourceKey),
-        reddit: this.store.getRecord('reddit', sourceKey),
-        hn: this.store.getRecord('hn', sourceKey),
-      },
-    };
+  async generateCopyPack(options) {
+    return runGenerateCopyPack(this, options);
   }
 
-  async registerManualPlatformUrl({ platform, sourceKey, url }) {
-    const settings = await this.getSettings();
-    const hexoCfg = settings.defaults.hexo || DEFAULT_PLATFORM_DEFAULTS.hexo;
-    let normalizedUrl;
-    try {
-      normalizedUrl = validateManualRegisteredUrl(platform, url, {
-        blogCanonicalBaseUrl: hexoCfg.blogCanonicalBaseUrl,
-      });
-    } catch (err) {
-      const exitCode = typeof err?.exitCode === 'number' ? err.exitCode : EXIT_CODES.POLICY_BLOCKED;
-      this.store.appendAuditLog({
-        platform: platform || 'copypack',
-        stage: 'POLICY_BLOCKED',
-        exitCode,
-        message: redactSecrets(`外链登记被拦截 (${platform})：${err?.message || String(err)}`),
-      });
-      throw err;
-    }
-    const { sources } = await this.getSources();
-    const resolved = await resolveArticleBySourceKey(sources, sourceKey);
-    const existing = this.store.getRecord(platform, sourceKey);
-    const record = this.store.upsertRecord({
-      platform,
-      source_key: sourceKey,
-      source_path: resolved?.sourcePath || existing?.source_path || null,
-      title: existing?.title || path.basename(resolved?.sourcePath || sourceKey),
-      content_hash: existing?.content_hash || null,
-      state: SQLITE_STATES.PUBLISHED,
-      draft_id: existing?.draft_id || null,
-      draft_url: normalizedUrl,
-      article_url: normalizedUrl,
-      last_error: null,
-    });
-    this.store.appendAuditLog({
-      platform,
-      stage: 'REGISTER_URL',
-      exitCode: EXIT_CODES.OK,
-      message: `人工登记已发布外链 (${platform})：${normalizedUrl}`,
-    });
-    return record;
+  async registerManualPlatformUrl(options) {
+    return runRegisterManualPlatformUrl(this, options);
   }
 
-  async backfillDevtoCanonical({ sourceKey, canonicalUrl = '', force = false }) {
-    const settings = await this.getSettings();
-    const { sources } = await this.getSources();
-    const resolved = await resolveArticleBySourceKey(sources, sourceKey);
-    if (!resolved) {
-      throw new PublishCoreError(`未找到文章：${sourceKey}`, { exitCode: EXIT_CODES.ERROR });
-    }
-    const hexoCfg = settings.defaults.hexo || DEFAULT_PLATFORM_DEFAULTS.hexo;
-    const hexoRec = this.store.getRecord('hexo', sourceKey);
-    const targetCanonical = String(canonicalUrl || hexoRec?.article_url || hexoRec?.draft_url || '').trim();
-    let validatedUrl;
-    let probe;
-    try {
-      if (!targetCanonical) {
-        throw new PolicyBlockedError('缺少要回填的 Hexo Canonical URL，请先导出 Hexo 草稿或手动填写');
-      }
-      validatedUrl = validateManualRegisteredUrl('hexo', targetCanonical, {
-        blogCanonicalBaseUrl: hexoCfg.blogCanonicalBaseUrl,
-      });
-      const article = await loadMarkdownArticle(resolved.sourcePath, { stripLeadingComments: true });
-      probe = await probeCanonicalUrl(validatedUrl, article.title, {
-        fetchImpl: this.fetchImpl,
-        timeoutMs: settings.timeouts.probeMs,
-      });
-      if (!probe.ok && !force) {
-        throw new PolicyBlockedError(
-          `Canonical 活性探针未通过（${probe.message}），已阻止将尚未上线的链接回填到 Dev.to；请确认博客已部署上线，或勾选强制回填`,
-          [{ level: 'ERROR', code: probe.reason || 'CANONICAL_PROBE_FAILED', field: 'canonicalUrl', message: probe.message }]
-        );
-      }
-    } catch (err) {
-      const exitCode = typeof err?.exitCode === 'number' ? err.exitCode : EXIT_CODES.POLICY_BLOCKED;
-      this.store.appendAuditLog({
-        platform: 'devto',
-        stage: exitCode === EXIT_CODES.POLICY_BLOCKED ? 'POLICY_BLOCKED' : 'FAILED',
-        exitCode,
-        message: redactSecrets(`Dev.to Canonical 回填被拦截 (${sourceKey})：${err?.message || String(err)}`),
-      });
-      throw err;
-    }
-
-    const prevOv = this.store.getOverrides('devto', sourceKey) || {};
-    this.store.saveOverrides('devto', sourceKey, { ...prevOv, canonicalUrl: validatedUrl });
-
-    const devtoRec = this.store.getRecord('devto', sourceKey);
-    let patched = null;
-    if (devtoRec?.draft_id) {
-      const writer = this.devtoWriterFactory
-        ? this.devtoWriterFactory()
-        : new DevtoDraftWriter({
-            apiKey: process.env.DEVTO_API_KEY,
-            fetchImpl: this.fetchImpl,
-            probeTimeoutMs: settings.timeouts.probeMs,
-            writeTimeoutMs: settings.timeouts.juejinWriteMs,
-          });
-      patched = await writer.patchCanonicalUrl(devtoRec.draft_id, validatedUrl);
-      this.store.appendAuditLog({
-        platform: 'devto',
-        stage: 'CANONICAL_BACKFILL',
-        exitCode: EXIT_CODES.OK,
-        message: `已将 Hexo Canonical URL 回填到 Dev.to (id=${devtoRec.draft_id})：${validatedUrl}`,
-      });
-    }
-    return {
-      ok: true,
-      canonicalUrl: validatedUrl,
-      probe,
-      overrideSaved: true,
-      patchedRemote: Boolean(patched),
-      patched,
-    };
+  async backfillDevtoCanonical(options) {
+    return runBackfillDevtoCanonical(this, options);
   }
 
   listAuditLogs(filter = {}) {

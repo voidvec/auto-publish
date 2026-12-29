@@ -1,13 +1,17 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import path from 'node:path';
 import {
   EXIT_CODES,
   LEDGER_STATES,
   PLATFORM_LOCK_STATUS,
   SQLITE_STATES,
+  PolicyBlockedError,
   PublishLedger,
   SqliteStore,
   buildPlatformDraftUrl,
+  diagnosePublishError,
+  expandHome,
   loadMarkdownArticle,
   loadPolicyConfig,
   normalizeSourceKey,
@@ -16,12 +20,14 @@ import {
 } from '@auto-publish/publisher-core';
 import { runCli as runJuejinCli } from '@auto-publish/juejin';
 import { ZHIHU_CONTRACT, ZhihuDraftAdapter } from '@auto-publish/zhihu';
-import { CSDN_CONTRACT, CsdnDraftAdapter } from '@auto-publish/csdn';
+import { CSDN_CONTRACT, CsdnDraftAdapter, validateCsdnTitle } from '@auto-publish/csdn';
 import { WECHAT_ADAPTER_CONTRACT, WechatDraftAdapter, runWechatAdapter } from '@auto-publish/wechat-adapter';
-import { DevtoDraftWriter, prepareDevtoBody, validateDevtoArticle } from '../../devto/src/index.mjs';
-import { PublishService, createStudioServer, createMcpServer } from '../../studio/src/index.mjs';
+import { DevtoDraftWriter, prepareDevtoBody, validateDevtoArticle } from '@auto-publish/devto';
+import { exportHexoDraft, suggestSlugFromArticle } from '@auto-publish/hexo';
+import { buildCopyPack } from '@auto-publish/copypack';
+import { PublishService, createStudioServer, createMcpServer } from '@auto-publish/studio';
 
-const PLATFORMS = ['juejin', 'zhihu', 'csdn', 'wechat', 'devto'];
+const PLATFORMS = ['juejin', 'zhihu', 'csdn', 'wechat', 'devto', 'hexo', 'copypack'];
 
 const HELP = `pub - auto-publish 多平台统一发布总入口
 
@@ -30,14 +36,51 @@ const HELP = `pub - auto-publish 多平台统一发布总入口
   pub studio [--port 4318] [--sources <path>] [--db <path>]
   pub mcp [--sources <path>] [--db <path>]
   pub juejin [juejin-publish 参数...]
-  pub zhihu [--markdown <file.md>] [--dry-run|--no-dry-run] [--driver Wechatsync|CdpDraftEnhancer|ZhihuSync] [--ledger <path>]
-  pub csdn [--markdown <file.md>] [--dry-run|--no-dry-run] [--enable-toc] [--ledger <path>]
-  pub wechat --markdown <file.md> [--account <alias>] [--dry-run]
-  pub devto --markdown <file.md> [--dry-run|--no-dry-run] [--canonical-url <url>] [--series <name>] [--tags <a,b>] [--ai-disclosure <no_ai|some_ai|fully_autonomous>]
+  pub zhihu [--markdown <file.md>] [--dry-run|--no-dry-run] [--driver Wechatsync|CdpDraftEnhancer|ZhihuSync] [--db <path>] [--source-key <key>] [--ledger <path>]
+  pub csdn [--markdown <file.md>] [--dry-run|--no-dry-run] [--enable-toc] [--db <path>] [--source-key <key>] [--ledger <path>]
+  pub wechat --markdown <file.md> [--account <alias>] [--dry-run|--no-dry-run] [--db <path>] [--source-key <key>]
+  pub devto --markdown <file.md> [--dry-run|--no-dry-run] [--canonical-url <url>] [--series <name>] [--tags <a,b>] [--ai-disclosure <no_ai|some_ai|fully_autonomous>] [--db <path>]
+  pub hexo --markdown <file.md> --hexo-repo <dir> [--slug <slug>] [--base-url <url>] [--permalink <pattern>] [--dry-run|--no-dry-run] [--force]
+  pub copypack --markdown <file.md> [--platform medium|reddit|hn] [--canonical-url <url>] [--subreddit <name>] [--hn-type show_hn|story]
 
 示例:
   node packages/cli/bin/pub.mjs juejin --markdown ./packages/juejin/examples/sample-article.md --taxonomy ./packages/juejin/examples/juejin-taxonomy.sample.json --dry-run
 `;
+
+/**
+ * Derive a sourceKey consistent with Studio WebUI when `markdownPath` resides inside
+ * one of the configured Studio `sources` roots; otherwise fall back to `cli:<path>`.
+ */
+function resolveCliSourceKey(store, markdownPath, explicitSourceKey = null) {
+  if (explicitSourceKey && String(explicitSourceKey).trim()) {
+    return String(explicitSourceKey).trim();
+  }
+  let realFile;
+  try {
+    realFile = fs.realpathSync(path.resolve(markdownPath));
+  } catch {
+    realFile = path.resolve(markdownPath);
+  }
+  const cmpFile = process.platform === 'win32' ? realFile.toLowerCase() : realFile;
+  const savedSources = store?.getSetting?.('sources');
+  if (Array.isArray(savedSources)) {
+    for (const src of savedSources) {
+      if (!src?.id || !src?.root) continue;
+      let realRoot;
+      try {
+        realRoot = fs.realpathSync(path.resolve(expandHome(src.root)));
+      } catch {
+        continue;
+      }
+      const cmpRoot = process.platform === 'win32' ? realRoot.toLowerCase() : realRoot;
+      const prefix = cmpRoot.endsWith(path.sep) ? cmpRoot : `${cmpRoot}${path.sep}`;
+      if (cmpFile.startsWith(prefix)) {
+        return normalizeSourceKey(src.id, realFile, realRoot);
+      }
+    }
+  }
+  return normalizeSourceKey('cli', markdownPath);
+}
 
 function getFlagValue(args, flag) {
   const idx = args.indexOf(flag);
@@ -101,70 +144,172 @@ export async function runPubCli(argv = process.argv.slice(2)) {
     if (platform === 'juejin') {
       return await runJuejinCli(rest);
     }
-    if (platform === 'zhihu') {
-      const driver = getFlagValue(rest, '--driver') || 'Wechatsync';
+    if (platform === 'zhihu' || platform === 'csdn') {
+      const driver = platform === 'zhihu' ? (getFlagValue(rest, '--driver') || 'Wechatsync') : 'Wechatsync';
       const markdownPath = getFlagValue(rest, '--markdown');
       const ledgerPath = getFlagValue(rest, '--ledger');
+      const dbPath = getFlagValue(rest, '--db') || undefined;
+      const explicitSourceKey = getFlagValue(rest, '--source-key');
       const dryRun = !rest.includes('--no-dry-run');
+      const enableToc = platform === 'csdn' && rest.includes('--enable-toc');
       const article = markdownPath
         ? await loadMarkdownArticle(markdownPath, { stripLeadingComments: true })
         : null;
 
-      const adapter = new ZhihuDraftAdapter({ driver });
-      const res = await adapter.pushDraft({
-        dryRun,
-        markdownPath,
-        title: article?.title || '',
-        content: article?.body || '',
-      });
-      if (!dryRun && article) {
-        const ledger = new PublishLedger(ledgerPath || undefined);
-        await ledger.upsert(`zhihu:${article.fingerprint}`, {
-          platform: 'zhihu',
-          title: article.title,
-          sourcePath: article.sourcePath,
-          state: LEDGER_STATES.DRAFT,
-          draftId: res.draftId || null,
-          draftUrl: res.draftUrl || null,
-        });
+      if (platform === 'csdn' && article) {
+        const policy = await loadPolicyConfig(path.resolve(process.cwd(), 'policies'), 'csdn');
+        const titleCheck = validateCsdnTitle(article.title, policy?.limits);
+        if (!titleCheck.ok) {
+          throw new PolicyBlockedError(titleCheck.issues[0].message, titleCheck.issues);
+        }
       }
-      process.stdout.write(
-        `${JSON.stringify({ ...res, metadataSource: article?.metadataSource || null, contract: ZHIHU_CONTRACT }, null, 2)}\n`
-      );
-      return EXIT_CODES.OK;
-    }
-    if (platform === 'csdn') {
-      const markdownPath = getFlagValue(rest, '--markdown');
-      const ledgerPath = getFlagValue(rest, '--ledger');
-      const dryRun = !rest.includes('--no-dry-run');
-      const enableToc = rest.includes('--enable-toc');
-      const article = markdownPath
-        ? await loadMarkdownArticle(markdownPath, { stripLeadingComments: true })
-        : null;
 
-      const adapter = new CsdnDraftAdapter();
-      const res = await adapter.pushDraft({
-        dryRun,
-        enableToc,
-        markdownPath,
-        title: article?.title || '',
-        content: article?.body || '',
-      });
-      if (!dryRun && article) {
-        const ledger = new PublishLedger(ledgerPath || undefined);
-        await ledger.upsert(`csdn:${article.fingerprint}`, {
-          platform: 'csdn',
-          title: article.title,
-          sourcePath: article.sourcePath,
-          state: LEDGER_STATES.DRAFT,
-          draftId: res.draftId || null,
-          draftUrl: res.draftUrl || null,
+      const adapter = platform === 'zhihu' ? new ZhihuDraftAdapter({ driver }) : new CsdnDraftAdapter();
+      const contract = platform === 'zhihu' ? ZHIHU_CONTRACT : CSDN_CONTRACT;
+
+      if (dryRun || !article) {
+        const res = await adapter.pushDraft({
+          dryRun,
+          enableToc,
+          markdownPath,
+          title: article?.title || '',
+          content: article?.body || '',
         });
+        process.stdout.write(
+          `${JSON.stringify({ ...res, metadataSource: article?.metadataSource || null, contract }, null, 2)}\n`
+        );
+        return EXIT_CODES.OK;
       }
-      process.stdout.write(
-        `${JSON.stringify({ ...res, metadataSource: article?.metadataSource || null, contract: CSDN_CONTRACT }, null, 2)}\n`
+
+      const store = new SqliteStore(dbPath);
+      const sourceKey = resolveCliSourceKey(store, markdownPath, explicitSourceKey);
+      const contentHash = sha256(
+        JSON.stringify({ platform, sourceKey, title: article.title, body: article.body, enableToc })
       );
-      return EXIT_CODES.OK;
+      const jobId = `job_cli_${platform}_${crypto.randomBytes(4).toString('hex')}`;
+      const batchId = `batch_cli_${Date.now()}`;
+      try {
+        const lock = store.getPlatformLock(platform);
+        if (lock.status === PLATFORM_LOCK_STATUS.LOCKED) {
+          process.stderr.write(
+            `${JSON.stringify({ ok: false, exitCode: EXIT_CODES.RECONCILE_REQUIRED, code: lock.reason_code || 'LOCKED', message: lock.reason_message || `${platform} 平台已锁定，请在 Studio WebUI 解锁` }, null, 2)}\n`
+          );
+          return EXIT_CODES.RECONCILE_REQUIRED;
+        }
+        const evalRes = store.evaluateRecord(platform, sourceKey, contentHash, { mode: 'draft' });
+        if (evalRes.action === 'blocked_reconcile') {
+          process.stderr.write(
+            `${JSON.stringify({ ok: false, exitCode: EXIT_CODES.RECONCILE_REQUIRED, code: 'LEDGER_PENDING_RECONCILE', message: `${platform} 该文章存在未对账记录，请在 Studio WebUI 核验解锁` }, null, 2)}\n`
+          );
+          return EXIT_CODES.RECONCILE_REQUIRED;
+        }
+        const claim = store.claimPushJob({
+          jobId,
+          batchId,
+          platform,
+          sourceKey,
+          previewHash: contentHash,
+          leaseMs: 75_000,
+          exclusivePlatformGroup: ['zhihu', 'csdn'],
+        });
+        if (!claim.claimed) {
+          const code = claim.reason === 'PENDING_RECONCILE' ? 'LEDGER_PENDING_RECONCILE' : 'JOB_ALREADY_RUNNING';
+          const exitCode = claim.reason === 'PENDING_RECONCILE' ? EXIT_CODES.RECONCILE_REQUIRED : EXIT_CODES.ERROR;
+          process.stderr.write(
+            `${JSON.stringify({ ok: false, exitCode, code, message: `无法抢占 ${platform} 推送任务：${claim.reason}` }, null, 2)}\n`
+          );
+          return exitCode;
+        }
+
+        const res = await adapter.pushDraft({
+          dryRun: false,
+          enableToc,
+          markdownPath,
+          title: article.title,
+          content: article.body,
+        });
+        const draftId = res.draftId || null;
+        const draftUrl = res.draftUrl || buildPlatformDraftUrl(platform, draftId);
+        store.upsertRecord({
+          platform,
+          source_key: sourceKey,
+          source_path: article.sourcePath,
+          title: article.title,
+          content_hash: contentHash,
+          state: SQLITE_STATES.DRAFT,
+          draft_id: draftId,
+          draft_url: draftUrl,
+          last_error: null,
+        });
+        store.updateJob(jobId, {
+          stage: 'DONE',
+          exit_code: EXIT_CODES.OK,
+          draft_id: draftId,
+          draft_url: draftUrl,
+          finished_at: new Date().toISOString(),
+        });
+        store.appendAuditLog({
+          jobId,
+          platform,
+          stage: 'DONE',
+          exitCode: EXIT_CODES.OK,
+          message: `[CLI] ${platform} 草稿已写入 ${draftUrl}`,
+        });
+        if (ledgerPath) {
+          const ledger = new PublishLedger(ledgerPath);
+          await ledger.upsert(`${platform}:${article.fingerprint}`, {
+            platform,
+            title: article.title,
+            sourcePath: article.sourcePath,
+            state: LEDGER_STATES.DRAFT,
+            draftId,
+            draftUrl,
+          });
+        }
+        process.stdout.write(
+          `${JSON.stringify({ ...res, sourceKey, metadataSource: article.metadataSource || null, contract }, null, 2)}\n`
+        );
+        return EXIT_CODES.OK;
+      } catch (err) {
+        const exitCode = typeof err?.exitCode === 'number' ? err.exitCode : EXIT_CODES.ERROR;
+        if (exitCode === EXIT_CODES.AUTH_FAILED) {
+          store.lockPlatform(platform, err.code || 'AUTH_FAILED', redactSecrets(err.message));
+        } else if (exitCode === EXIT_CODES.RECONCILE_REQUIRED) {
+          if (err.code === 'AUTH_OR_CAPTCHA_REQUIRED' || err.code === 'WECHATSYNC_BRIDGE_UNREACHABLE') {
+            store.lockPlatform(platform, err.code, redactSecrets(err.message));
+          } else {
+            const existing = store.getRecord(platform, sourceKey);
+            store.upsertRecord({
+              platform,
+              source_key: sourceKey,
+              source_path: article.sourcePath,
+              title: article.title,
+              content_hash: contentHash,
+              state: SQLITE_STATES.PENDING_RECONCILE,
+              draft_id: existing?.draft_id || null,
+              draft_url: existing?.draft_url || buildPlatformDraftUrl(platform, existing?.draft_id || null),
+              last_error: redactSecrets(err.message),
+            });
+          }
+        }
+        store.updateJob(jobId, {
+          stage: exitCode === EXIT_CODES.RECONCILE_REQUIRED ? 'PENDING_RECONCILE' : 'FAILED',
+          exit_code: exitCode,
+          error_code: err.code || 'ERROR',
+          error_message: redactSecrets(err.message),
+          finished_at: new Date().toISOString(),
+        });
+        store.appendAuditLog({
+          jobId,
+          platform,
+          stage: 'FAILED',
+          exitCode,
+          message: redactSecrets(`[CLI] ${platform} 推送失败：${err.message}`),
+        });
+        throw err;
+      } finally {
+        store.close();
+      }
     }
     if (platform === 'wechat') {
       const markdownPath = getFlagValue(rest, '--markdown');
@@ -422,7 +567,6 @@ export async function runPubCli(argv = process.argv.slice(2)) {
       }
     }
     if (platform === 'hexo') {
-      const { exportHexoDraft, suggestSlugFromArticle } = await import('../../hexo/src/index.mjs');
       const markdownPath = getFlagValue(rest, '--markdown');
       const hexoRepoDir = getFlagValue(rest, '--hexo-repo') || process.env.HEXO_REPO_DIR || '';
       if (!markdownPath || !hexoRepoDir) {
@@ -456,7 +600,6 @@ export async function runPubCli(argv = process.argv.slice(2)) {
       return EXIT_CODES.OK;
     }
     if (platform === 'copypack') {
-      const { buildCopyPack } = await import('../../copypack/src/index.mjs');
       const markdownPath = getFlagValue(rest, '--markdown');
       if (!markdownPath) {
         process.stderr.write(`${JSON.stringify({ ok: false, exitCode: EXIT_CODES.ERROR, message: '缺少 --markdown <file.md>' }, null, 2)}\n`);
@@ -487,7 +630,24 @@ export async function runPubCli(argv = process.argv.slice(2)) {
     return EXIT_CODES.ERROR;
   } catch (err) {
     const exitCode = typeof err?.exitCode === 'number' ? err.exitCode : EXIT_CODES.ERROR;
-    process.stderr.write(`${JSON.stringify({ ok: false, exitCode, code: err?.code || 'ERROR', message: redactSecrets(err?.message || String(err)) }, null, 2)}\n`);
+    const diag = diagnosePublishError(err, { platform });
+    process.stderr.write(
+      `${JSON.stringify(
+        {
+          ok: false,
+          exitCode,
+          code: err?.code || 'ERROR',
+          message: redactSecrets(err?.message || String(err)),
+          diagnosis: {
+            title: diag.title,
+            cause: diag.cause,
+            steps: diag.steps,
+          },
+        },
+        null,
+        2
+      )}\n`
+    );
     return exitCode;
   }
 }

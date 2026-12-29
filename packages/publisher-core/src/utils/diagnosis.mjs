@@ -12,6 +12,23 @@ const CREATOR_URLS = Object.freeze({
   devto: 'https://dev.to/dashboard',
 });
 
+const PLATFORM_DISPLAY_NAMES = Object.freeze({
+  juejin: '稀土掘金',
+  zhihu: '知乎',
+  csdn: 'CSDN',
+  wechat: '微信公众号',
+  devto: 'Dev.to',
+  hexo: 'Hexo 博客',
+  medium: 'Medium',
+  reddit: 'Reddit',
+  hn: 'Hacker News',
+});
+
+function formatPlatformLabel(platform) {
+  const key = String(platform || '').toLowerCase();
+  return PLATFORM_DISPLAY_NAMES[key] || (platform ? String(platform) : '平台');
+}
+
 /**
  * Cross-platform auto-detection of local Google Chrome / Chromium executable path.
  */
@@ -84,7 +101,9 @@ export function buildChromeLaunchCommand(options = {}) {
  */
 export function diagnosePublishError(err, context = {}) {
   const platform = String(context.platform || '').toLowerCase();
+  const platformLabel = formatPlatformLabel(platform);
   const code = String(err?.code || 'INTERNAL_ERROR');
+  const issues = Array.isArray(err?.details?.issues) ? err.details.issues : [];
   const exitCode = typeof err?.exitCode === 'number' ? err.exitCode : EXIT_CODES.ERROR;
   const rawMessage = redactSecrets(String(err?.message || err || ''));
   const helpUrl = context.draftUrl || CREATOR_URLS[platform] || null;
@@ -97,6 +116,46 @@ export function diagnosePublishError(err, context = {}) {
         chromeProfileDir: context.chromeProfileDir,
       })
     : null;
+
+  if (
+    code === 'WECHATSYNC_CONTENT_REJECTED' ||
+    issues.some((i) => i?.code === 'WECHATSYNC_CONTENT_REJECTED')
+  ) {
+    return {
+      errorCode: 'WECHATSYNC_CONTENT_REJECTED',
+      exitCode: EXIT_CODES.POLICY_BLOCKED,
+      severity: 'fix_metadata_or_content',
+      title: `${platformLabel} 拒绝了本次草稿内容（标题或正文不合规）`,
+      cause: 'Wechatsync 桥接已连通，但目标平台拦截了文章内容（最常见原因：CSDN 标题超过 100 加权字符即 50 个汉字，或标题/正文为空）。',
+      steps: [
+        '点击下方「临时调整元信息并重检」，在「元信息微调 → 标题」中精简标题（CSDN 上限 100 加权字符 / 约 50 汉字）',
+        '确认编译后正文不为空且不含平台禁止字段，重新预检后再次推送（原始 Markdown 文件不会被修改）',
+      ],
+      quickAction: { type: 'edit_overrides', label: '修改标题/元信息并重检' },
+      copyCommand: null,
+      helpUrl,
+      detail: rawMessage,
+    };
+  }
+
+  if (code === 'WECHATSYNC_SYNC_FAILED') {
+    return {
+      errorCode: code,
+      exitCode: EXIT_CODES.RECONCILE_REQUIRED,
+      severity: 'reconcile_required',
+      title: `${platformLabel} 同步助手返回失败信号（0 成功）`,
+      cause: 'Wechatsync CLI 返回了退出码 0，但输出包含「同步失败 / 0 成功 / 未找到账号」信号，可能因浏览器内对应平台登录态失效或草稿箱异常。',
+      steps: [
+        `在${browserLabel}中打开${platformLabel}创作者中心，确认账号已登录且能正常新建草稿`,
+        '先检查草稿箱是否意外生成了半成品草稿',
+        '确认草稿箱无残留后点击「确认未生成」解锁重推；若已生成则点击「确认已生成」',
+      ],
+      quickAction: { type: 'open_reconcile', label: '打开草稿箱并核验登录态' },
+      copyCommand: null,
+      helpUrl,
+      detail: rawMessage,
+    };
+  }
 
   if (code === 'WECHATSYNC_TOKEN_MISMATCH') {
     return {
@@ -146,10 +205,10 @@ export function diagnosePublishError(err, context = {}) {
       errorCode: code,
       exitCode: EXIT_CODES.RECONCILE_REQUIRED,
       severity: 'action_required',
-      title: `${platform || '平台'}触发风控或验证码验证`,
+      title: `${platformLabel} 触发风控或验证码验证`,
       cause: '平台返回了验证码、滑块或 403/30003 风控拦截，系统已立即暂停该平台推送以防加重风控。',
       steps: [
-        `在${browserLabel}中打开该平台创作者中心`,
+        `在${browserLabel}中打开${platformLabel}创作者中心`,
         '手动完成一次登录刷新或滑块/人机验证',
         '确认页面正常后回到此处点击下方按钮恢复推送',
       ],
@@ -249,7 +308,7 @@ export function diagnosePublishError(err, context = {}) {
       errorCode: platform === 'juejin' ? 'JUEJIN_AUTH_FAILED' : platform === 'devto' ? 'DEVTO_AUTH_FAILED' : code,
       exitCode: EXIT_CODES.AUTH_FAILED,
       severity: 'action_required',
-      title: `${platform || '平台'}鉴权失败（401/403）`,
+      title: `${platformLabel} 鉴权失败（401/403）`,
       cause: '本地凭据已过期、被撤销或缺失，平台拒绝了本次请求。',
       steps:
         platform === 'juejin'
@@ -265,7 +324,7 @@ export function diagnosePublishError(err, context = {}) {
                 '回到此处点击「重测并继续」解锁平台',
               ]
             : [
-                `在${browserLabel}中重新登录该平台创作者中心`,
+                `在${browserLabel}中重新登录${platformLabel}创作者中心`,
                 '确认登录态有效后点击下方按钮重测并继续',
               ],
       quickAction: { type: 'probe_and_retry', label: '我已更新，重测并继续' },
@@ -284,8 +343,8 @@ export function diagnosePublishError(err, context = {}) {
       cause: '本次推送发生超时或服务端 5xx 异常，远端草稿箱可能已经生成了草稿，系统禁止盲目重试。',
       steps: [
         '点击下方按钮打开平台草稿箱，确认该文章草稿是否已生成',
-        '如果草稿已在箱内，点击「确认已生成（标记草稿）」',
-        '如果草稿箱里没有该文章，点击「确认未生成（解锁重推）」',
+        '如果草稿已在箱内，点击「确认已生成」',
+        '如果草稿箱里没有该文章，点击「确认未生成」解锁重推',
       ],
       quickAction: { type: 'open_reconcile', label: '打开草稿箱核对' },
       copyCommand: null,
@@ -295,7 +354,6 @@ export function diagnosePublishError(err, context = {}) {
   }
 
   if (exitCode === EXIT_CODES.POLICY_BLOCKED) {
-    const issues = Array.isArray(err?.details?.issues) ? err.details.issues : [];
     const errorLines = issues
       .filter((i) => i.level === 'ERROR')
       .slice(0, 5)
