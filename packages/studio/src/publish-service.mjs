@@ -145,13 +145,20 @@ const COVER_SUBDIRS = ['imgs', 'images', 'assets', 'img', 'covers', 'cover'];
 
 function isWithinDir(targetPath, rootDir) {
   if (!rootDir) return true;
-  const rel = path.relative(path.resolve(rootDir), path.resolve(targetPath));
+  const r = path.resolve(rootDir);
+  const t = path.resolve(targetPath);
+  const rel = process.platform === 'win32'
+    ? path.relative(r.toLowerCase(), t.toLowerCase())
+    : path.relative(r, t);
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
 }
 
 async function scanCandidateCoverImages(sourcePath, sourceRoot, bodyImages = []) {
-  const articleDir = path.dirname(path.resolve(sourcePath));
-  const rootResolved = sourceRoot ? path.resolve(sourceRoot) : articleDir;
+  const realSourcePath = await fs.realpath(path.resolve(sourcePath)).catch(() => path.resolve(sourcePath));
+  const articleDir = path.dirname(realSourcePath);
+  const rootResolved = sourceRoot
+    ? await fs.realpath(path.resolve(sourceRoot)).catch(() => path.resolve(sourceRoot))
+    : articleDir;
   const dirsToScan = [articleDir];
   for (const sub of COVER_SUBDIRS) {
     dirsToScan.push(path.join(articleDir, sub));
@@ -167,7 +174,7 @@ async function scanCandidateCoverImages(sourcePath, sourceRoot, bodyImages = [])
   const seen = new Set();
   const results = [];
   const pushCandidate = async (absPath, priority) => {
-    const resolved = path.resolve(absPath);
+    const resolved = await fs.realpath(path.resolve(absPath)).catch(() => path.resolve(absPath));
     if (!isWithinDir(resolved, rootResolved)) return;
     const ext = path.extname(resolved).toLowerCase();
     if (!COVER_IMAGE_EXTS.has(ext)) return;

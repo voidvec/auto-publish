@@ -139,6 +139,21 @@ test('Phase 2 Studio：安全校验（Token / Host / Origin）+ 选稿预检推�
     assert.equal(authJs.headers['x-frame-options'], 'DENY');
     assert.equal(authJs.headers['x-content-type-options'], 'nosniff');
 
+    const cookieCss = await rawRequest({
+      port: info.port,
+      reqPath: '/assets/studio.css',
+      headers: { Host: `127.0.0.1:${info.port}`, Cookie: 'studio_token=fixed-test-token' },
+    });
+    assert.equal(cookieCss.status, 200);
+    assert.ok(String(cookieCss.headers['content-type'] || '').includes('text/css'));
+
+    const cookieJs = await rawRequest({
+      port: info.port,
+      reqPath: '/assets/studio.js',
+      headers: { Host: `127.0.0.1:${info.port}`, Cookie: 'studio_token=fixed-test-token' },
+    });
+    assert.equal(cookieJs.status, 200);
+
     const traversal = await rawRequest({
       port: info.port,
       reqPath: '/assets/../server.mjs',
