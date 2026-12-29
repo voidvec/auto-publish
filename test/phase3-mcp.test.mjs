@@ -58,8 +58,13 @@ function parseToolJson(rpcRes) {
   return JSON.parse(rpcRes.result.content[0].text);
 }
 
-test('Phase 3-1: MCP 严格权限边界（仅开放 6 个工具，高危解锁/对账/解绑/改设置全部拒绝）', async () => {
-  const { dir, dbPath, sourcesPath } = await makeTempWorkspace();
+test('Phase 3-1: MCP 严格权限边界（仅开放 8 个安全工具，高危解锁/对账/解绑/改设置/回填全部拒绝）', async () => {
+  const { dir, articlesDir, dbPath, sourcesPath } = await makeTempWorkspace();
+  await fs.writeFile(
+    path.join(articlesDir, 'a1_en.md'),
+    '# Zero-Overhead C++20 Logging\n\nPractical systems engineering notes.\n',
+    'utf8'
+  );
   const service = new PublishService({ dbPath, sourcesConfigPath: sourcesPath });
   try {
     const mcp = createMcpServer({ service });
@@ -70,6 +75,8 @@ test('Phase 3-1: MCP 严格权限边界（仅开放 6 个工具，高危解锁/�
     const list = await mcp.handleMessage({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
     const names = list.result.tools.map((t) => t.name).sort();
     assert.deepEqual(names, [
+      'studio_export_hexo_draft',
+      'studio_generate_copypack',
       'studio_get_batch_status',
       'studio_list_articles',
       'studio_list_records',
@@ -86,6 +93,8 @@ test('Phase 3-1: MCP 严格权限边界（仅开放 6 个工具，高危解锁/�
       'studio_reconcile_devto',
       'studio_unbind_remote_draft',
       'studio_update_settings',
+      'studio_backfill_devto_canonical',
+      'studio_register_manual_url',
     ]) {
       const res = await mcp.handleMessage({
         jsonrpc: '2.0',
@@ -96,6 +105,18 @@ test('Phase 3-1: MCP 严格权限边界（仅开放 6 个工具，高危解锁/�
       assert.equal(res.error?.code, -32601, `高危动作 ${forbidden} 必须被 MCP 拒绝`);
       assert.ok(res.error.message.includes('WebUI'));
     }
+
+    // Phase B read-only CopyPack tool works strictly offline
+    const cpRes = await mcp.handleMessage({
+      jsonrpc: '2.0',
+      id: 11,
+      method: 'tools/call',
+      params: { name: 'studio_generate_copypack', arguments: { sourceKey: 'local:a1_en.md' } },
+    });
+    const cpJson = parseToolJson(cpRes);
+    assert.equal(cpJson.ok, true);
+    assert.equal(cpJson.canonicalProbe, null, 'MCP CopyPack must not perform live SSRF probes');
+    assert.ok(cpJson.packs?.medium && cpJson.packs?.reddit && cpJson.packs?.hn);
 
     // Override sanitizer must strip allowUpdatePublished / confirmPublish / published
     const clean = sanitizeMcpOverrides({
@@ -361,7 +382,7 @@ test('Phase 3-3: 端到端串行批量推草稿 + 共享 SQLite 台账查询 + �
     const r2 = JSON.parse(lines[1]);
     assert.equal(r1.id, 1);
     assert.equal(r2.id, 2);
-    assert.equal(r2.result.tools.length, 6);
+    assert.equal(r2.result.tools.length, MCP_ALLOWED_TOOLS.length);
   } finally {
     try {
       service.close();

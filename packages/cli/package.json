@@ -12,7 +12,9 @@
     "@auto-publish/csdn": "0.1.0",
     "@auto-publish/wechat-adapter": "0.1.0",
     "@auto-publish/studio": "0.1.0",
-    "@auto-publish/devto": "0.1.0"
+    "@auto-publish/devto": "0.1.0",
+    "@auto-publish/hexo": "0.1.0",
+    "@auto-publish/copypack": "0.1.0"
   },
   "description": "多平台自动化发布统一总入口 CLI：pub <platform> ...",
   "license": "MIT"

@@ -526,10 +526,10 @@ export async function exportHexoDraft(options = {}) {
       }
       const onDiskHash = sha256(await fs.readFile(safeTarget, 'utf8'));
       const lastHash = existingRecord?.content_hash || '';
-      if (lastHash && onDiskHash !== lastHash && !force) {
+      if ((!lastHash || onDiskHash !== lastHash) && !force) {
         throw new PolicyBlockedError(
-          `检测到 source/_drafts/${slug}.md 在磁盘上被人工修改过，拒绝静默覆盖（如需覆盖请显式确认）`,
-          [{ level: 'ERROR', code: 'HEXO_DRAFT_MODIFIED_ON_DISK', field: 'slug', message: '草稿已被人工修改' }]
+          `检测到 source/_drafts/${slug}.md 在磁盘上被人工修改过或缺少历史校验指纹，拒绝静默覆盖（如需覆盖请显式确认）`,
+          [{ level: 'ERROR', code: 'HEXO_DRAFT_MODIFIED_ON_DISK', field: 'slug', message: '草稿已被人工修改或缺少校验指纹' }]
         );
       }
       // Atomic temp file ('wx') + rename (breaks hardlinks and avoids partial writes)

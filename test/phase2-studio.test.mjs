@@ -120,6 +120,32 @@ test('Phase 2 Studio：安全校验（Token / Host / Origin）+ 选稿预检推�
       'Content-Type': 'application/json',
     };
 
+    // 3.5 Static assets allowlist: require auth, proper security headers, and reject traversal
+    const unauthCss = await rawRequest({
+      port: info.port,
+      reqPath: '/assets/studio.css',
+      headers: { Host: `127.0.0.1:${info.port}` },
+    });
+    assert.equal(unauthCss.status, 401);
+
+    const authJs = await rawRequest({
+      port: info.port,
+      reqPath: '/assets/studio.js',
+      headers: authHeaders,
+    });
+    assert.equal(authJs.status, 200);
+    assert.ok(String(authJs.headers['content-type'] || '').includes('text/javascript'));
+    assert.equal(authJs.headers['cross-origin-resource-policy'], 'same-origin');
+    assert.equal(authJs.headers['x-frame-options'], 'DENY');
+    assert.equal(authJs.headers['x-content-type-options'], 'nosniff');
+
+    const traversal = await rawRequest({
+      port: info.port,
+      reqPath: '/assets/../server.mjs',
+      headers: authHeaders,
+    });
+    assert.equal(traversal.status, 404);
+
     // 4. List articles & verify recommended platform
     const listRes = await rawRequest({ port: info.port, reqPath: '/api/articles', headers: authHeaders });
     assert.equal(listRes.status, 200);
@@ -269,6 +295,6 @@ test('Phase 2 Studio：安全校验（Token / Host / Origin）+ 选稿预检推�
     else process.env.WECHATSYNC_TOKEN = prevWechatToken;
     await studio.close();
     service.close();
-    await fs.rm(tmpDir, { recursive: true, force: true });
+    await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }).catch(() => {});
   }
 });

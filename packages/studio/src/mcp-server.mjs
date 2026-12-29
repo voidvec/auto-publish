@@ -134,9 +134,47 @@ export const MCP_ALLOWED_TOOLS = Object.freeze([
     inputSchema: {
       type: 'object',
       properties: {
-        platform: { type: 'string', enum: ['juejin', 'zhihu', 'csdn', 'wechat', 'devto'] },
+        platform: {
+          type: 'string',
+          enum: ['juejin', 'zhihu', 'csdn', 'wechat', 'devto', 'hexo', 'medium', 'reddit', 'hn'],
+        },
         state: { type: 'string', enum: ['DRAFT', 'PUBLISHED', 'PENDING_RECONCILE', 'FAILED'] },
         limit: { type: 'integer', minimum: 1, maximum: 200, description: '返回条数上限（默认 50）' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'studio_export_hexo_draft',
+    description:
+      '将文章安全导出到已配置的本地 Hexo 仓库 source/_drafts/（默认 dryRun=true 仅演练预检；严禁覆盖磁盘已修改草稿，绝不执行 git push）。',
+    inputSchema: {
+      type: 'object',
+      required: ['sourceKey'],
+      properties: {
+        sourceKey: { type: 'string', description: '来自 studio_list_articles 的文章 sourceKey' },
+        slug: { type: 'string', description: '可选，小写连字符 slug（留空自动建议）' },
+        categories: { type: 'array', items: { type: 'string' }, description: '可选，Hexo 分类列表' },
+        tags: { type: 'array', items: { type: 'string' }, description: '可选，Hexo 标签列表' },
+        disableNunjucks: { type: 'boolean', description: '可选，默认 true 防止 C++/模板花括号冲突' },
+        dryRun: { type: 'boolean', description: '可选，默认 true 仅演练预检，传 false 才写入 source/_drafts/' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'studio_generate_copypack',
+    description:
+      '离线只读生成 Medium / Reddit / Hacker News 半自动发布包（CopyPack）与合规预检结果，不发起外网请求，不修改原稿。',
+    inputSchema: {
+      type: 'object',
+      required: ['sourceKey'],
+      properties: {
+        sourceKey: { type: 'string', description: '来自 studio_list_articles 的文章 sourceKey' },
+        overrides: {
+          type: 'object',
+          description: '可选，临时微调 canonicalUrl / subreddit / redditMode / hnType / submitUrl',
+        },
       },
       additionalProperties: false,
     },
@@ -379,6 +417,41 @@ export function createMcpServer({
         limit: Math.min(200, Math.max(1, Number(args.limit || 50))),
       });
       return formatToolResult({ ok: true, count: records.length, records });
+    }
+
+    if (name === 'studio_export_hexo_draft') {
+      if (!args.sourceKey || typeof args.sourceKey !== 'string') {
+        throw new PolicyBlockedError('缺少必填参数 sourceKey。', [
+          { level: 'ERROR', code: 'MCP_INVALID_ARGS', field: 'sourceKey', message: '缺少 sourceKey' },
+        ]);
+      }
+      // Strictly default to dryRun=true and hardcode force=false so MCP can never overwrite modified drafts
+      const dryRun = args.dryRun !== false;
+      const res = await service.exportToHexoDraft({
+        sourceKey: args.sourceKey,
+        slug: typeof args.slug === 'string' ? args.slug : '',
+        categories: Array.isArray(args.categories) ? args.categories : null,
+        tags: Array.isArray(args.tags) ? args.tags : null,
+        disableNunjucks: args.disableNunjucks,
+        force: false,
+        dryRun,
+      });
+      return formatToolResult(res);
+    }
+
+    if (name === 'studio_generate_copypack') {
+      if (!args.sourceKey || typeof args.sourceKey !== 'string') {
+        throw new PolicyBlockedError('缺少必填参数 sourceKey。', [
+          { level: 'ERROR', code: 'MCP_INVALID_ARGS', field: 'sourceKey', message: '缺少 sourceKey' },
+        ]);
+      }
+      // Hardcode verifyLive=false so MCP CopyPack remains strictly offline read-only (prevents SSRF)
+      const res = await service.generateCopyPack({
+        sourceKey: args.sourceKey,
+        overrides: args.overrides && typeof args.overrides === 'object' ? args.overrides : {},
+        verifyLive: false,
+      });
+      return formatToolResult({ ok: true, ...res });
     }
 
     throw new PublishCoreError(`未知工具：${name}`, { code: 'METHOD_NOT_FOUND', exitCode: EXIT_CODES.ERROR });
