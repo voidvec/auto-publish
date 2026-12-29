@@ -549,17 +549,17 @@ function renderWorkbench() {
     const isChecked = state.selectedPlatforms.has(p);
     const isRecommended = recs.includes(p);
     return `
-      <div class="platform-card ${isChecked ? 'checked' : ''}" data-platform="${p}">
+      <label class="platform-card ${isChecked ? 'checked' : ''}" data-platform="${p}">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:4px;">
-          <label>
+          <span class="platform-card-head">
             <input type="checkbox" ${isChecked ? 'checked' : ''} onchange="togglePlatform('${p}')" />
             <span class="dot ${overseasMeta[p].dot}"></span>
             <span>${esc(PLATFORM_LABELS[p])}</span>
-          </label>
+          </span>
           <div class="row" style="gap:4px;">${isRecommended ? '<span class="pill info">推荐</span>' : ''}${rec ? formatStateBadge(rec.state) : ''}</div>
         </div>
         <div class="muted">${esc(overseasMeta[p].desc)}</div>
-      </div>`;
+      </label>`;
   }).join('');
 
   const crossWarn = (p) => (!recs.includes(p)
@@ -579,7 +579,7 @@ function renderWorkbench() {
         ${crossWarn('hexo')}
         <div class="override-grid">
           <div class="field"><label>Hexo 文件 Slug（小写字母/数字/连字符）</label><input id="ov-hexo-slug" value="${esc(d.suggestedSlug || '')}" /></div>
-          <div class="field"><label>预期 / 已上线 Canonical URL</label><input id="ov-hexo-canonical" value="${esc(initCanonical)}" placeholder="自有博客上线后的永久链接" oninput="syncCanonicalToDevtoInput()" /></div>
+          <div class="field"><label>预期 / 已上线 Canonical URL</label><input id="ov-hexo-canonical" value="${esc(initCanonical)}" placeholder="自有博客上线后的永久链接" oninput="syncCanonicalToDevtoInput();onOverrideFieldInput();" /></div>
         </div>
         <div class="actions">
           <button class="btn primary" data-action="hexo-export">导出到 Hexo source/_drafts</button>
@@ -595,14 +595,14 @@ function renderWorkbench() {
         </div>
         ${crossWarn('devto')}
         <div class="override-grid">
-          <div class="field"><label>英文标题</label><input id="ov-title" value="${esc(devtoOv.title || d.parsed.title || '')}" /></div>
-          <div class="field"><label>Dev.to 英文标签（最多 4 个，小写字母数字）</label><input id="ov-devto-tags" value="${esc(initDevtoTags)}" placeholder="cpp,backend,opensource" /></div>
-          <div class="field"><label>摘要（160 字符内）</label><input id="ov-brief" value="${esc(devtoOv.brief || d.parsed.briefContent || '')}" /></div>
-          <div class="field"><label>Series（系列名，可选）</label><input id="ov-series" value="${esc(devtoOv.series || d.parsed.series || '')}" /></div>
-          <div class="field"><label>Canonical URL（可选，建议填已上线自有博客）</label><input id="ov-canonical" value="${esc(initCanonical)}" placeholder="自有博客上线后的永久链接" /></div>
+          <div class="field"><label><span>英文标题</span><span id="cnt-ov-title" class="field-counter"></span></label><input id="ov-title" value="${esc(devtoOv.title || d.parsed.title || '')}" oninput="onOverrideFieldInput()" /></div>
+          <div class="field"><label><span>Dev.to 英文标签（最多 4 个，小写字母数字）</span><span id="cnt-ov-devto-tags" class="field-counter"></span></label><input id="ov-devto-tags" value="${esc(initDevtoTags)}" placeholder="cpp,backend,opensource" oninput="onOverrideFieldInput()" /></div>
+          <div class="field"><label><span>摘要（160 字符内）</span><span id="cnt-ov-brief" class="field-counter"></span></label><input id="ov-brief" value="${esc(devtoOv.brief || d.parsed.briefContent || '')}" oninput="onOverrideFieldInput()" /></div>
+          <div class="field"><label><span>Series（系列名，可选）</span></label><input id="ov-series" value="${esc(devtoOv.series || d.parsed.series || '')}" oninput="onOverrideFieldInput()" /></div>
+          <div class="field"><label><span>Canonical URL（可选，建议填已上线自有博客）</span></label><input id="ov-canonical" value="${esc(initCanonical)}" placeholder="自有博客上线后的永久链接" oninput="onOverrideFieldInput()" /></div>
           <div class="field">
-            <label>AI 披露级别</label>
-            <select id="ov-devto-ai">
+            <label><span>AI 披露级别</span></label>
+            <select id="ov-devto-ai" onchange="onOverrideFieldInput()">
               <option value="">沿用默认设置</option>
               <option value="no_ai" ${(devtoOv.aiDisclosureLevel || d.parsed.aiDisclosureLevel) === 'no_ai' ? 'selected' : ''}>no_ai（纯人工）</option>
               <option value="some_ai" ${(devtoOv.aiDisclosureLevel || d.parsed.aiDisclosureLevel) === 'some_ai' ? 'selected' : ''}>some_ai（AI 辅助）</option>
@@ -655,7 +655,7 @@ function renderWorkbench() {
     ? '<div class="muted" style="padding:12px 4px;">请先在上方勾选至少一个海外平台。</div>'
     : '';
 
-  document.getElementById('workbench').innerHTML = `
+  wb.innerHTML = `
     ${headerHtml}
     <div class="section-title"><span>1. 选择要发布的海外平台（已按文件名自动勾选推荐目标，可自由加选其他平台）</span></div>
     <div class="platform-grid">${overseasCards}</div>
@@ -666,6 +666,7 @@ function renderWorkbench() {
       ${emptyHint}
     </div>
   `;
+  updateLiveFieldCounters();
 }
 
 function syncCanonicalToDevtoInput() {

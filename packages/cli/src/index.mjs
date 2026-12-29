@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   EXIT_CODES,
   LEDGER_STATES,
@@ -27,6 +28,8 @@ import { exportHexoDraft, suggestSlugFromArticle } from '@auto-publish/hexo';
 import { buildCopyPack } from '@auto-publish/copypack';
 import { PublishService, createStudioServer, createMcpServer } from '@auto-publish/studio';
 
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const REPO_POLICIES_DIR = path.resolve(__dirname, '..', '..', '..', 'policies');
 const PLATFORMS = ['juejin', 'zhihu', 'csdn', 'wechat', 'devto', 'hexo', 'copypack'];
 
 const HELP = `pub - auto-publish 多平台统一发布总入口
@@ -49,7 +52,8 @@ const HELP = `pub - auto-publish 多平台统一发布总入口
 
 /**
  * Derive a sourceKey consistent with Studio WebUI when `markdownPath` resides inside
- * one of the configured Studio `sources` roots; otherwise fall back to `cli:<path>`.
+ * one of the configured Studio `sources` roots (SQLite setting or external STUDIO_SOURCES_CONFIG);
+ * otherwise fall back to `cli:<path>`.
  */
 function resolveCliSourceKey(store, markdownPath, explicitSourceKey = null) {
   if (explicitSourceKey && String(explicitSourceKey).trim()) {
@@ -62,21 +66,38 @@ function resolveCliSourceKey(store, markdownPath, explicitSourceKey = null) {
     realFile = path.resolve(markdownPath);
   }
   const cmpFile = process.platform === 'win32' ? realFile.toLowerCase() : realFile;
+
+  const candidateSources = [];
   const savedSources = store?.getSetting?.('sources');
   if (Array.isArray(savedSources)) {
-    for (const src of savedSources) {
-      if (!src?.id || !src?.root) continue;
-      let realRoot;
-      try {
-        realRoot = fs.realpathSync(path.resolve(expandHome(src.root)));
-      } catch {
-        continue;
+    candidateSources.push(...savedSources);
+  }
+  const extSourcesPath = process.env.STUDIO_SOURCES_CONFIG
+    ? path.resolve(expandHome(process.env.STUDIO_SOURCES_CONFIG))
+    : path.resolve(expandHome('~/.auto-publish/sources.json'));
+  try {
+    if (fs.existsSync(extSourcesPath)) {
+      const parsed = JSON.parse(fs.readFileSync(extSourcesPath, 'utf8'));
+      if (Array.isArray(parsed?.sources)) {
+        candidateSources.push(...parsed.sources);
       }
-      const cmpRoot = process.platform === 'win32' ? realRoot.toLowerCase() : realRoot;
-      const prefix = cmpRoot.endsWith(path.sep) ? cmpRoot : `${cmpRoot}${path.sep}`;
-      if (cmpFile.startsWith(prefix)) {
-        return normalizeSourceKey(src.id, realFile, realRoot);
-      }
+    }
+  } catch {
+    // ignore unreadable external sources config
+  }
+
+  for (const src of candidateSources) {
+    if (!src?.id || !src?.root) continue;
+    let realRoot;
+    try {
+      realRoot = fs.realpathSync(path.resolve(expandHome(src.root)));
+    } catch {
+      continue;
+    }
+    const cmpRoot = process.platform === 'win32' ? realRoot.toLowerCase() : realRoot;
+    const prefix = cmpRoot.endsWith(path.sep) ? cmpRoot : `${cmpRoot}${path.sep}`;
+    if (cmpFile.startsWith(prefix)) {
+      return normalizeSourceKey(src.id, realFile, realRoot);
     }
   }
   return normalizeSourceKey('cli', markdownPath);
@@ -157,7 +178,7 @@ export async function runPubCli(argv = process.argv.slice(2)) {
         : null;
 
       if (platform === 'csdn' && article) {
-        const policy = await loadPolicyConfig(path.resolve(process.cwd(), 'policies'), 'csdn');
+        const policy = await loadPolicyConfig(REPO_POLICIES_DIR, 'csdn');
         const titleCheck = validateCsdnTitle(article.title, policy?.limits);
         if (!titleCheck.ok) {
           throw new PolicyBlockedError(titleCheck.issues[0].message, titleCheck.issues);
@@ -437,7 +458,7 @@ export async function runPubCli(argv = process.argv.slice(2)) {
       if (aiDisclosureLevel) overrides.aiDisclosureLevel = aiDisclosureLevel;
 
       const article = await loadMarkdownArticle(markdownPath, { overrides, stripLeadingComments: true });
-      const policyCfg = await loadPolicyConfig(path.resolve(process.cwd(), 'policies'), 'devto');
+      const policyCfg = await loadPolicyConfig(REPO_POLICIES_DIR, 'devto');
       const body = prepareDevtoBody(article.body);
       const validation = await validateDevtoArticle(
         { ...article, body, hasFrontmatter: article.metadataSource === 'frontmatter' },
@@ -617,7 +638,7 @@ export async function runPubCli(argv = process.argv.slice(2)) {
       if (hnType) overrides.hnType = hnType;
       if (submitUrl) overrides.submitUrl = submitUrl;
       const article = await loadMarkdownArticle(markdownPath, { overrides, stripLeadingComments: true });
-      const policy = await loadPolicyConfig(path.resolve(process.cwd(), 'policies'), 'copypack');
+      const policy = await loadPolicyConfig(REPO_POLICIES_DIR, 'copypack');
       const baseUrl = getFlagValue(rest, '--base-url') || 'https://blog.c0ding.cc';
       const packs = buildCopyPack(article, { policy, blogCanonicalBaseUrl: baseUrl });
       const onlyPlatform = getFlagValue(rest, '--platform');

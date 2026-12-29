@@ -10,8 +10,8 @@ import {
   runWechatsyncDraft,
 } from '@auto-publish/publisher-core';
 import { computeWeightedTitleLength, validateCsdnTitle } from '@auto-publish/csdn';
-import { exportHexoDraft } from '../packages/hexo/src/index.mjs';
-import { probeCanonicalUrl } from '../packages/devto/src/policy.mjs';
+import { exportHexoDraft } from '@auto-publish/hexo';
+import { probeCanonicalUrl } from '@auto-publish/devto';
 
 test('Wechatsync H1 override: replaces H1 safely with $, BOM, @[toc] indented H1, and preserves ## H2', async () => {
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ap-ws-h1-'));

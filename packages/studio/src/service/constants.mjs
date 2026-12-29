@@ -71,9 +71,6 @@ export const DEFAULT_PLATFORM_DEFAULTS = Object.freeze({
 });
 
 export function defaultChromeProfileDir() {
-  if (process.platform === 'win32') {
-    return 'D:\\work\\chrome-profiles\\publish-pilot';
-  }
   return path.join(os.homedir(), '.auto-publish', 'chrome-profiles', 'publish-pilot');
 }
 
