@@ -27,10 +27,11 @@ test('renderListingGuide works 100% offline with zero outbound fetch calls and n
   } finally { globalThis.fetch = originalFetch; }
 });
 
-test('renderListingGuide blocks platform traversal, xiaohongshu diversion/api, HN api, zsxq enabled, x_twitter, creem/dodo manual_service', () => {
+test('renderListingGuide blocks platform traversal, xiaohongshu diversion/api, HN api, zsxq enabled, x_twitter api_draft, creem/dodo manual_service', () => {
   assert.throws(() => renderListingGuide({ platform: '../../secret', delivery_mode: 'listing_kit_manual', files: [] }));
   assert.throws(() => renderListingGuide({ platform: 'mianbaoduo', delivery_mode: 'listing_kit_manual', files: [{ path: '../secret', size_bytes: 1 }] }));
-  assert.throws(() => renderListingGuide({ platform: 'x_twitter', delivery_mode: 'listing_kit_manual', files: [] }));
+  assert.throws(() => renderListingGuide({ platform: 'x_twitter', delivery_mode: 'api_draft', files: [] }));
+  assert.ok(renderListingGuide({ platform: 'x_twitter', delivery_mode: 'listing_kit_manual', title: 'Manual X Post', files: [] }).includes('Manual X Post'));
   assert.throws(() => renderListingGuide({ platform: 'zsxq', delivery_mode: 'listing_kit_manual', channel_role: 'column_distribution_only', files: [] }));
   assert.throws(() => renderListingGuide({ platform: 'hackernews', delivery_mode: 'api_draft', files: [] }));
   assert.throws(() => renderListingGuide({ platform: 'xiaohongshu', delivery_mode: 'api_draft', files: [] }));
@@ -81,12 +82,13 @@ test('WeChat default mode is inline_html_paste and SQLite pragmas enforce WAL + 
 
 test('Public repo hygiene scan: zero GPL-3.0 bundle refs, secrets, or private pricing/paths in V2 files', () => {
   const v2Files = [
-    'packages/listing-kit/src/index.mjs', 'packages/publisher-core/src/circuit-breaker.mjs',
+    'packages/listing-kit/src/index.mjs', 'packages/listing-kit/src/official-adapters.mjs',
+    'packages/publisher-core/src/circuit-breaker.mjs',
     'packages/publisher-core/src/report-writer.mjs', 'packages/publisher-core/src/sqlite-pragmas.mjs',
     'packages/wechat-adapter/src/default-mode.mjs', 'policies/channels.json', 'docs/ARCHITECTURE_PUBLIC.md'
   ];
   for (const rel of v2Files) {
     const content = fs.readFileSync(path.join(repoRoot, rel), 'utf8');
-    assert.equal(/wechatsync|¥499|D:\\GoogleDrive|ROADMAP_V2_2|AIza[0-9A-Za-z_-]{30,}|ghp_[a-zA-Z0-9]{30,}|sk-(?:proj-)?[a-zA-Z0-9_-]{20,}/i.test(content), false, `Leak detected in ${rel}`);
+    assert.equal(/wechatsync|¥499|D:\\GoogleDrive|D:\\work\\|ROADMAP_V2_2|AIza[0-9A-Za-z_-]{30,}|ghp_[a-zA-Z0-9]{30,}|sk-(?:proj-)?[a-zA-Z0-9_-]{20,}/i.test(content), false, `Leak detected in ${rel}`);
   }
 });

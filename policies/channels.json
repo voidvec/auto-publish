@@ -1,18 +1,85 @@
 {
-  "schema_version": "1.0",
+  "schema_version": "1.1",
   "channels": {
-    "youtube": { "delivery_mode": "api_draft", "forced_privacy": "private", "has_paid_product_placement": false },
-    "creem": { "delivery_mode": "api_draft", "forbidden_product_types": ["manual_service"] },
-    "dodo": { "delivery_mode": "api_draft", "forbidden_product_types": ["manual_service"] },
-    "gumroad": { "delivery_mode": "api_draft", "default_draft": true, "non_idempotent_endpoints": ["/files/complete"] },
-    "leanpub": { "delivery_mode": "api_draft", "rate_limit_per_min": 3, "require_confirm_for_publish": true },
-    "mianbaoduo": { "delivery_mode": "listing_kit_manual", "channel_role": "offline_zip_cashier" },
-    "afdian": { "delivery_mode": "listing_kit_manual", "channel_role": "offline_zip_cashier" },
-    "xiaobot": { "delivery_mode": "listing_kit_manual", "channel_role": "column_distribution_only" },
-    "zsxq": { "delivery_mode": "disabled", "channel_role": "column_distribution_only" },
-    "xiaohongshu": { "delivery_mode": "listing_kit_manual", "allow_external_redirect": false },
-    "x_twitter": { "delivery_mode": "disabled" },
-    "hackernews": { "delivery_mode": "manual_only" },
-    "wechat": { "default_mode": "inline_html_paste", "api_mode": "advanced_optional" }
+    "youtube": {
+      "delivery_mode": "api_draft",
+      "forced_privacy": "private",
+      "has_paid_product_placement": false
+    },
+    "creem": {
+      "delivery_mode": "api_draft",
+      "forbidden_product_types": ["manual_service"],
+      "require_file_sha256": true
+    },
+    "dodo": {
+      "delivery_mode": "api_draft",
+      "forbidden_product_types": ["manual_service"]
+    },
+    "gumroad": {
+      "delivery_mode": "api_draft",
+      "default_draft": true,
+      "non_idempotent_endpoints": ["/files/complete"],
+      "guard_put_files_overwrite": true
+    },
+    "leanpub": {
+      "delivery_mode": "api_draft",
+      "rate_limit_per_min": 3,
+      "require_confirm_for_publish": true,
+      "requires_paid_author_plan": true
+    },
+    "mianbaoduo": {
+      "delivery_mode": "listing_kit_manual",
+      "region": "domestic",
+      "channel_role": "offline_zip_cashier"
+    },
+    "afdian": {
+      "delivery_mode": "listing_kit_manual",
+      "region": "domestic",
+      "channel_role": "offline_zip_cashier"
+    },
+    "xiaobot": {
+      "delivery_mode": "listing_kit_manual",
+      "region": "domestic",
+      "channel_role": "column_distribution_only"
+    },
+    "bilibili": {
+      "delivery_mode": "listing_kit_manual",
+      "region": "domestic",
+      "channel_role": "video_manual_listing"
+    },
+    "douyin": {
+      "delivery_mode": "listing_kit_manual",
+      "region": "domestic",
+      "channel_role": "video_manual_listing"
+    },
+    "wechat_channels": {
+      "delivery_mode": "listing_kit_manual",
+      "region": "domestic",
+      "channel_role": "video_manual_listing"
+    },
+    "xiaohongshu": {
+      "delivery_mode": "listing_kit_manual",
+      "region": "domestic",
+      "allow_external_redirect": false,
+      "ai_auto_post_banned_since": "2026-03-10"
+    },
+    "zsxq": {
+      "delivery_mode": "disabled",
+      "region": "domestic",
+      "channel_role": "column_distribution_only"
+    },
+    "x_twitter": {
+      "delivery_mode": "listing_kit_manual",
+      "region": "overseas",
+      "allow_api_auto_post": false
+    },
+    "hackernews": {
+      "delivery_mode": "manual_only",
+      "region": "overseas"
+    },
+    "wechat": {
+      "default_mode": "inline_html_paste",
+      "api_mode": "advanced_optional"
+    }
   }
 }

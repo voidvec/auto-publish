@@ -14,6 +14,7 @@
     </div>
     <div class="tabs">
       <button class="tab-btn active" id="tab-publish" data-action="switch-tab" data-tab="publish">发布工作台</button>
+      <button class="tab-btn" id="tab-listing-kit" data-action="switch-tab" data-tab="listing-kit">上架包</button>
       <button class="tab-btn" id="tab-records" data-action="switch-tab" data-tab="records">发版记录</button>
       <button class="tab-btn" id="tab-logs" data-action="switch-tab" data-tab="logs">运行日志</button>
       <button class="tab-btn" id="tab-settings" data-action="switch-tab" data-tab="settings">设置</button>
@@ -41,6 +42,44 @@
           <div class="muted">系统会自动区分「国内分发（掘金/知乎/CSDN/公众号）」与「海外分发（Hexo → Dev.to → CopyPack）」，绝不修改你的本地原稿。</div>
         </div>
       </div>
+    </section>
+
+    <!-- 1.5 无脑上架包（Listing Kit 只读预览/生成） -->
+    <section id="view-listing-kit" class="card hidden">
+      <div class="section-title">
+        <span>无脑上架包（Listing Kit · 只读预览 · 零外网出站）</span>
+        <span class="pill ok">仅人工上架 · 默认 Dry-Run</span>
+      </div>
+      <div class="muted" style="margin-bottom:12px;">
+        覆盖国内（面包多、爱发电、小报童、B站、抖音、视频号、小红书仅人工）与海外（X 仅人工）。小红书与 X 严格禁止自动发文；生成结果绝不修改本地原稿。
+      </div>
+      <div class="stack" style="gap:10px;margin-bottom:12px;">
+        <div class="override-grid" style="margin-top:0;">
+          <div class="field">
+            <label>从已扫描文章导入（可选，只读）</label>
+            <select id="lk-article-select">
+              <option value="">不绑定文章（手动填写下方标题与摘要）</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>标题（留空则读取选中文章标题）</label>
+            <input id="lk-title" placeholder="例如：现代 C++ 后端实战手册" />
+          </div>
+        </div>
+        <div class="field">
+          <label>简介 / 摘要（小红书会自动拦截外链、微信号与私信导流词）</label>
+          <textarea id="lk-summary" rows="2" placeholder="输入简明介绍，不含外链或站外导流话术"></textarea>
+        </div>
+        <div class="field">
+          <label>目标人工上架平台</label>
+          <div id="lk-platform-list" class="row" style="flex-wrap:wrap;gap:8px;"></div>
+        </div>
+        <div class="row">
+          <button class="btn primary" id="btn-lk-preview" data-action="listing-kit-preview">生成只读上架包预览</button>
+          <span id="lk-status-msg" class="muted"></span>
+        </div>
+      </div>
+      <div id="lk-preview-output" class="stack" style="gap:12px;"></div>
     </section>
 
     <!-- 2. 发版记录 -->
