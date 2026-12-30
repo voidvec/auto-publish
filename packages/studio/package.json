@@ -14,6 +14,7 @@
     "@auto-publish/wechat-adapter": "*",
     "@auto-publish/devto": "*",
     "@auto-publish/hexo": "*",
-    "@auto-publish/copypack": "*"
+    "@auto-publish/copypack": "*",
+    "@presskit/listing-kit": "*"
   }
 }

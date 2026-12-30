@@ -52,6 +52,7 @@ import {
 } from '@auto-publish/devto';
 import { PHASE_B_PLATFORMS } from '@auto-publish/copypack';
 import { suggestSlugFromArticle } from '@auto-publish/hexo';
+import { buildListingKitBundle, listListingKitPlatforms } from '@presskit/listing-kit';
 import {
   loadSourcesConfig,
   scanSourceArticles,
@@ -1706,6 +1707,43 @@ export class PublishService {
 
   async backfillDevtoCanonical(options) {
     return runBackfillDevtoCanonical(this, options);
+  }
+
+  listListingKitPlatforms({ region = null } = {}) {
+    return listListingKitPlatforms({ region });
+  }
+
+  async previewListingKit({ sourceKey = null, platform = null, platforms = null, overrides = {}, input = null } = {}) {
+    let baseInput = input && typeof input === 'object' ? { ...input } : {};
+    if (sourceKey) {
+      const { sources } = await this.getSources();
+      const resolved = await resolveArticleBySourceKey(sources, sourceKey);
+      if (!resolved) {
+        throw new PublishCoreError(`找不到文章：${sourceKey}`, {
+          code: 'ARTICLE_NOT_FOUND',
+          exitCode: EXIT_CODES.ERROR,
+        });
+      }
+      const article = await loadMarkdownArticle(resolved.sourcePath, { stripLeadingComments: true });
+      baseInput = {
+        title: article.title || '',
+        summary: article.briefContent || '',
+        description_md: article.body || '',
+        tags: Array.isArray(article.tags) ? article.tags : [],
+        files: [],
+        ...baseInput,
+      };
+    }
+    const merged = {
+      ...baseInput,
+      ...(overrides && typeof overrides === 'object' ? overrides : {}),
+    };
+    // Studio preview is strictly read-only (dryRun: true, zero disk writes, zero outbound network).
+    return buildListingKitBundle(merged, {
+      platform,
+      platforms,
+      dryRun: true,
+    });
   }
 
   listAuditLogs(filter = {}) {

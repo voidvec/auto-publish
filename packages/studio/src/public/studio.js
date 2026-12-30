@@ -107,15 +107,16 @@ async function api(url, opts = {}) {
 }
 
 function switchTab(name) {
-  for (const t of ['publish', 'records', 'logs', 'settings']) {
-    document.getElementById(`view-${t}`).classList.toggle('hidden', t !== name);
-    document.getElementById(`tab-${t}`).classList.toggle('active', t === name);
+  for (const t of ['publish', 'listing-kit', 'records', 'logs', 'settings']) {
+    document.getElementById(`view-${t}`)?.classList.toggle('hidden', t !== name);
+    document.getElementById(`tab-${t}`)?.classList.toggle('active', t === name);
   }
   if (name !== 'settings') {
     document.getElementById('sticky-save-bar').classList.add('hidden');
   } else if (state.settingsDirty) {
     document.getElementById('sticky-save-bar').classList.remove('hidden');
   }
+  if (name === 'listing-kit') loadListingKitView();
   if (name === 'records') loadRecords();
   if (name === 'logs') loadAuditLogs();
   if (name === 'settings' && !state.settingsDirty) loadSettings();
@@ -1333,7 +1334,86 @@ document.addEventListener('click', (ev) => {
   else if (action === 'sync-taxonomy') syncTaxonomyNow();
   else if (action === 'save-settings') withButtonBusy(el, '保存中...', () => saveSettings());
   else if (action === 'discard-settings') discardSettings();
+  else if (action === 'listing-kit-preview') withButtonBusy(el, '生成中...', () => runListingKitPreview());
 });
+
+let listingKitPlatformsCache = null;
+
+async function loadListingKitView() {
+  const select = document.getElementById('lk-article-select');
+  if (select) {
+    const prev = select.value;
+    select.innerHTML =
+      '<option value="">不绑定文章（手动填写下方标题与摘要）</option>' +
+      (state.articles || [])
+        .map((a) => `<option value="${esc(a.sourceKey)}">${esc(a.title || a.fileName || a.sourceKey)}</option>`)
+        .join('');
+    if (prev) select.value = prev;
+  }
+  const container = document.getElementById('lk-platform-list');
+  if (!container) return;
+  try {
+    if (!listingKitPlatformsCache) {
+      const res = await api('/api/listing-kit/platforms');
+      listingKitPlatformsCache = res.platforms || [];
+    }
+    container.innerHTML = listingKitPlatformsCache
+      .map(
+        (p) =>
+          `<label class="pill" style="cursor:pointer;display:inline-flex;align-items:center;gap:4px;">` +
+          `<input type="checkbox" class="lk-plat-cb" value="${esc(p.id)}" checked />` +
+          `<span>${esc(p.label)} (${esc(p.region === 'overseas' ? '海外' : '国内')})</span>` +
+          `</label>`
+      )
+      .join('');
+  } catch (e) {
+    showToast(`加载上架包平台失败：${e.message}`, 'err');
+  }
+}
+
+async function runListingKitPreview() {
+  const sourceKey = document.getElementById('lk-article-select')?.value || null;
+  const title = document.getElementById('lk-title')?.value?.trim() || '';
+  const summary = document.getElementById('lk-summary')?.value?.trim() || '';
+  const platforms = Array.from(document.querySelectorAll('.lk-plat-cb:checked')).map((el) => el.value);
+  const statusEl = document.getElementById('lk-status-msg');
+  const outEl = document.getElementById('lk-preview-output');
+  if (platforms.length === 0) {
+    showToast('请至少选择一个目标人工上架平台', 'warn');
+    return;
+  }
+  if (statusEl) statusEl.textContent = '生成只读预览中...';
+  try {
+    const overrides = {};
+    if (title) overrides.title = title;
+    if (summary) overrides.summary = summary;
+    const res = await api('/api/listing-kit/preview', {
+      method: 'POST',
+      body: JSON.stringify({ sourceKey, platforms, overrides }),
+    });
+    const bundle = res.result || {};
+    if (statusEl) statusEl.textContent = `已生成 ${bundle.count || 0} 个平台只读上架包（Dry-Run，未写入磁盘）`;
+    if (outEl) {
+      outEl.innerHTML = (bundle.kits || [])
+        .map(
+          (k) =>
+            `<div class="subcard">` +
+            `<div class="section-title">` +
+            `<span>${esc(k.label)} <code>${esc(k.platform)}</code> <span class="pill ok">${esc(k.delivery_mode)}</span></span>` +
+            `<button class="btn sm" data-action="copy-text" data-text="${esc(k.guide_md)}">复制上架指南</button>` +
+            `</div>` +
+            `<div class="muted" style="margin-bottom:6px;">${esc(k.compliance_note || '')}</div>` +
+            `<pre style="white-space:pre-wrap;font-size:12px;margin:0;max-height:240px;overflow:auto;">${esc(k.guide_md)}</pre>` +
+            `</div>`
+        )
+        .join('');
+    }
+    showToast(`已生成 ${bundle.count || 0} 份只读上架包`, 'ok');
+  } catch (e) {
+    if (statusEl) statusEl.textContent = `拦截/失败：${e.message}`;
+    showToast(`生成失败：${e.message}`, 'err');
+  }
+}
 
 document.addEventListener('keydown', (ev) => {
   const tag = String(ev.target?.tagName || '').toLowerCase();

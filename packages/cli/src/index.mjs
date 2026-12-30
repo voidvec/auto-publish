@@ -26,11 +26,32 @@ import { WECHAT_ADAPTER_CONTRACT, WechatDraftAdapter, runWechatAdapter } from '@
 import { DevtoDraftWriter, prepareDevtoBody, validateDevtoArticle } from '@auto-publish/devto';
 import { exportHexoDraft, suggestSlugFromArticle } from '@auto-publish/hexo';
 import { buildCopyPack } from '@auto-publish/copypack';
+import {
+  buildListingKitBundle,
+  listListingKitPlatforms,
+  YoutubeAdapter,
+  CreemAdapter,
+  GumroadAdapter,
+  LeanpubAdapter,
+} from '@presskit/listing-kit';
 import { PublishService, createStudioServer, createMcpServer } from '@auto-publish/studio';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_POLICIES_DIR = path.resolve(__dirname, '..', '..', '..', 'policies');
-const PLATFORMS = ['juejin', 'zhihu', 'csdn', 'wechat', 'devto', 'hexo', 'copypack'];
+const PLATFORMS = [
+  'juejin',
+  'zhihu',
+  'csdn',
+  'wechat',
+  'devto',
+  'hexo',
+  'copypack',
+  'listing-kit',
+  'youtube',
+  'creem',
+  'gumroad',
+  'leanpub',
+];
 
 const HELP = `pub - auto-publish 多平台统一发布总入口
 
@@ -45,9 +66,15 @@ const HELP = `pub - auto-publish 多平台统一发布总入口
   pub devto --markdown <file.md> [--dry-run|--no-dry-run] [--canonical-url <url>] [--series <name>] [--tags <a,b>] [--ai-disclosure <no_ai|some_ai|fully_autonomous>] [--db <path>]
   pub hexo --markdown <file.md> --hexo-repo <dir> [--slug <slug>] [--base-url <url>] [--permalink <pattern>] [--dry-run|--no-dry-run] [--force]
   pub copypack --markdown <file.md> [--platform medium|reddit|hn] [--canonical-url <url>] [--subreddit <name>] [--hn-type show_hn|story]
+  pub listing-kit [--input <listing.json|article.md>] [--platform <id|a,b|all|domestic|overseas>] [--out <dir>] [--dry-run|--no-dry-run] [--json]
+  pub youtube --input <payload.json> [--dry-run]
+  pub creem --input <payload.json> [--dry-run]
+  pub gumroad --input <payload.json> [--dry-run]
+  pub leanpub --input <payload.json> [--dry-run]
 
 示例:
   node packages/cli/bin/pub.mjs juejin --markdown ./packages/juejin/examples/sample-article.md --taxonomy ./packages/juejin/examples/juejin-taxonomy.sample.json --dry-run
+  node packages/cli/bin/pub.mjs listing-kit --input ./listing.json --platform domestic --dry-run --json
 `;
 
 /**
@@ -644,6 +671,96 @@ export async function runPubCli(argv = process.argv.slice(2)) {
       const onlyPlatform = getFlagValue(rest, '--platform');
       const output = onlyPlatform && packs[onlyPlatform] ? packs[onlyPlatform] : packs;
       process.stdout.write(`${JSON.stringify({ ok: true, packs: output }, null, 2)}\n`);
+      return EXIT_CODES.OK;
+    }
+    if (platform === 'listing-kit') {
+      const inputPath = getFlagValue(rest, '--input');
+      const platformArg = getFlagValue(rest, '--platform');
+      const outDir = getFlagValue(rest, '--out');
+      const templatesDir = getFlagValue(rest, '--templates-dir') || undefined;
+      const jsonMode = rest.includes('--json');
+      const dryRun = !rest.includes('--no-dry-run');
+
+      if (!inputPath) {
+        const platforms = listListingKitPlatforms({
+          region: platformArg === 'domestic' || platformArg === 'overseas' ? platformArg : null,
+        });
+        const payload = {
+          ok: true,
+          dry_run: true,
+          platforms,
+          note: '传入 --input <listing.json|article.md> [--platform all|domestic|overseas|<id>] [--out <dir>] [--dry-run] [--json] 生成无脑上架包。',
+        };
+        if (jsonMode) {
+          process.stdout.write(`${JSON.stringify(payload, null, 2)}\n`);
+        } else {
+          const lines = platforms.map((p) => `- ${p.id} (${p.label}, ${p.region}, ${p.delivery_mode}): ${p.compliance_note}`);
+          process.stdout.write(`${lines.join('\n')}\n`);
+        }
+        return EXIT_CODES.OK;
+      }
+
+      const resolvedInput = path.resolve(inputPath);
+      if (!fs.existsSync(resolvedInput)) {
+        process.stderr.write(`${JSON.stringify({ ok: false, exitCode: EXIT_CODES.ERROR, message: `输入文件不存在: ${inputPath}` }, null, 2)}\n`);
+        return EXIT_CODES.ERROR;
+      }
+
+      let baseInput;
+      if (resolvedInput.toLowerCase().endsWith('.json')) {
+        baseInput = JSON.parse(fs.readFileSync(resolvedInput, 'utf8').replace(/^\uFEFF/, ''));
+      } else {
+        const article = await loadMarkdownArticle(resolvedInput, { stripLeadingComments: true });
+        baseInput = {
+          title: article.title,
+          summary: article.briefContent || '',
+          description_md: article.body || '',
+          tags: Array.isArray(article.tags) ? article.tags : [],
+          files: [],
+        };
+      }
+
+      const bundle = buildListingKitBundle(baseInput, {
+        platform: platformArg,
+        templatesDir,
+        outDir,
+        dryRun,
+      });
+
+      if (jsonMode) {
+        process.stdout.write(`${JSON.stringify(bundle, null, 2)}\n`);
+      } else {
+        const rendered = bundle.kits
+          .map((k) => `[${k.platform}] (${k.region} / ${k.delivery_mode}${k.written ? ` -> ${k.output_guide_path}` : ' / dry-run'})\n${k.guide_md}`)
+          .join('\n\n');
+        process.stdout.write(`${rendered}\n`);
+      }
+      return EXIT_CODES.OK;
+    }
+    if (platform === 'youtube' || platform === 'creem' || platform === 'gumroad' || platform === 'leanpub') {
+      const inputPath = getFlagValue(rest, '--input');
+      const dryRun = !rest.includes('--no-dry-run');
+      if (!inputPath) {
+        process.stderr.write(`${JSON.stringify({ ok: false, exitCode: EXIT_CODES.ERROR, message: `缺少 --input <payload.json>（${platform} 默认 --dry-run，不触发真实外网发布）` }, null, 2)}\n`);
+        return EXIT_CODES.ERROR;
+      }
+      const resolvedInput = path.resolve(inputPath);
+      const payload = JSON.parse(fs.readFileSync(resolvedInput, 'utf8').replace(/^\uFEFF/, ''));
+      let result;
+      if (platform === 'youtube') {
+        const adapter = new YoutubeAdapter();
+        result = await adapter.createPrivateUploadSession(payload, { dryRun });
+      } else if (platform === 'creem') {
+        const adapter = new CreemAdapter();
+        result = await adapter.prepareDraftProductAndFiles(payload, { dryRun });
+      } else if (platform === 'gumroad') {
+        const adapter = new GumroadAdapter();
+        result = await adapter.uploadAndAttachFile(payload, { dryRun });
+      } else {
+        const adapter = new LeanpubAdapter();
+        result = await adapter.triggerJob(payload, { dryRun });
+      }
+      process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
       return EXIT_CODES.OK;
     }
 

@@ -339,6 +339,26 @@ export function createStudioServer(options = {}) {
           return;
         }
 
+        if (method === 'GET' && url.pathname === '/api/listing-kit/platforms') {
+          const region = url.searchParams.get('region') || null;
+          const platforms = service.listListingKitPlatforms({ region });
+          sendJson(res, 200, { ok: true, platforms });
+          return;
+        }
+
+        if (method === 'POST' && url.pathname === '/api/listing-kit/preview') {
+          const body = await readJsonBody(req);
+          const result = await service.previewListingKit({
+            sourceKey: body.sourceKey || null,
+            platform: body.platform || null,
+            platforms: body.platforms || null,
+            overrides: body.overrides || {},
+            input: body.input || null,
+          });
+          sendJson(res, 200, { ok: true, result });
+          return;
+        }
+
         if (method === 'POST' && url.pathname === '/api/records/register-url') {
           const body = await readJsonBody(req);
           const record = await service.registerManualPlatformUrl({
