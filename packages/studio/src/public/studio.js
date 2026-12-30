@@ -1335,9 +1335,14 @@ document.addEventListener('click', (ev) => {
   else if (action === 'save-settings') withButtonBusy(el, '保存中...', () => saveSettings());
   else if (action === 'discard-settings') discardSettings();
   else if (action === 'listing-kit-preview') withButtonBusy(el, '生成中...', () => runListingKitPreview());
+  else if (action === 'copy-listing-guide') {
+    const guide = listingKitGuideCache.get(el.dataset.platform || '') || '';
+    if (guide) copyText(guide, el);
+  }
 });
 
 let listingKitPlatformsCache = null;
+const listingKitGuideCache = new Map();
 
 async function loadListingKitView() {
   const select = document.getElementById('lk-article-select');
@@ -1392,6 +1397,10 @@ async function runListingKitPreview() {
       body: JSON.stringify({ sourceKey, platforms, overrides }),
     });
     const bundle = res.result || {};
+    listingKitGuideCache.clear();
+    for (const k of bundle.kits || []) {
+      listingKitGuideCache.set(k.platform, k.guide_md || '');
+    }
     if (statusEl) statusEl.textContent = `已生成 ${bundle.count || 0} 个平台只读上架包（Dry-Run，未写入磁盘）`;
     if (outEl) {
       outEl.innerHTML = (bundle.kits || [])
@@ -1400,7 +1409,7 @@ async function runListingKitPreview() {
             `<div class="subcard">` +
             `<div class="section-title">` +
             `<span>${esc(k.label)} <code>${esc(k.platform)}</code> <span class="pill ok">${esc(k.delivery_mode)}</span></span>` +
-            `<button class="btn sm" data-action="copy-text" data-text="${esc(k.guide_md)}">复制上架指南</button>` +
+            `<button class="btn sm" data-action="copy-listing-guide" data-platform="${esc(k.platform)}">复制上架指南</button>` +
             `</div>` +
             `<div class="muted" style="margin-bottom:6px;">${esc(k.compliance_note || '')}</div>` +
             `<pre style="white-space:pre-wrap;font-size:12px;margin:0;max-height:240px;overflow:auto;">${esc(k.guide_md)}</pre>` +

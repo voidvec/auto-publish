@@ -15,6 +15,6 @@
     "@auto-publish/devto": "*",
     "@auto-publish/hexo": "*",
     "@auto-publish/copypack": "*",
-    "@presskit/listing-kit": "*"
+    "@presskit/listing-kit": "0.1.0"
   }
 }

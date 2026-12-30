@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { OfficialAdapterError, ADAPTER_EXIT_CODES } from './official-adapters.mjs';
 
 export * from './official-adapters.mjs';
 
@@ -20,7 +21,23 @@ const DEFAULT_TEMPLATE = `# {{title}}
 `;
 
 const PLATFORM_ID_RE = /^[a-z0-9_-]+$/;
-const XHS_DIVERSION_RE = /https?:\/\/|微信号|V信|\bvx\b|私信领取|加V|公众号/i;
+const WINDOWS_RESERVED_NAME_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
+const CONTROL_CHAR_RE = /[\x00-\x1F\x7F]/;
+const ZERO_WIDTH_RE = /[\u200B-\u200D\u2060\u00AD\uFEFF]/g;
+const XHS_DIVERSION_RE =
+  /https?:\/\/|\bwww\.[a-z0-9.-]+\.[a-z]{2,}|\bt\.me\/|\b[a-z0-9-]+\.(?:com|cn|io|net|org|cc|dev|app)\/\S+|微信号|V信|\bvx\b|\bwechat\b|\bweixin\b|私信领取|私聊|加V|加微|评论区领|公众号/i;
+const XHS_DIVERSION_COMPACT_RE = /微信号|V信|私信领取|私聊|加V|加微|评论区领|公众号/i;
+
+function policyError(message, code = 'LISTING_KIT_POLICY_BLOCKED') {
+  return new OfficialAdapterError(message, {
+    code,
+    exitCode: ADAPTER_EXIT_CODES.POLICY_BLOCKED,
+  });
+}
+
+function normalizeForDiversionCheck(text) {
+  return String(text ?? '').normalize('NFKC').replace(ZERO_WIDTH_RE, '');
+}
 
 export const LISTING_KIT_PLATFORMS = Object.freeze({
   mianbaoduo: Object.freeze({
@@ -148,13 +165,36 @@ export const LISTING_KIT_PLATFORMS = Object.freeze({
 export function listListingKitPlatforms({ region = null } = {}) {
   const all = Object.values(LISTING_KIT_PLATFORMS);
   if (!region || region === 'all') return all;
+  if (region !== 'domestic' && region !== 'overseas') {
+    throw policyError(`Unsupported listing-kit region: ${region}`, 'LISTING_KIT_INVALID_REGION');
+  }
   return all.filter((p) => p.region === region);
 }
 
 export function assertSafeRelPath(relPath) {
   const s = String(relPath ?? '');
-  if (!s || s.includes('\\') || s.startsWith('/') || /^[a-zA-Z]:/.test(s) || s.split('/').includes('..')) {
-    throw new Error(`Unsafe file path in listing.json: ${relPath}`);
+  if (
+    !s ||
+    s.includes('\\') ||
+    s.startsWith('/') ||
+    s.includes(':') ||
+    s.includes('`') ||
+    CONTROL_CHAR_RE.test(s)
+  ) {
+    throw policyError(`Unsafe file path in listing.json: ${relPath}`, 'LISTING_KIT_UNSAFE_PATH');
+  }
+  const segments = s.split('/');
+  for (const seg of segments) {
+    if (
+      !seg ||
+      seg === '.' ||
+      seg === '..' ||
+      seg.endsWith('.') ||
+      seg.endsWith(' ') ||
+      WINDOWS_RESERVED_NAME_RE.test(seg)
+    ) {
+      throw policyError(`Unsafe file path segment in listing.json: ${relPath}`, 'LISTING_KIT_UNSAFE_PATH');
+    }
   }
   return s;
 }
@@ -168,40 +208,63 @@ export function renderListingGuide(
   } = {}
 ) {
   const platform = String(listing.platform || '').trim().toLowerCase();
-  if (!PLATFORM_ID_RE.test(platform)) throw new Error(`Invalid platform identifier: ${listing.platform}`);
+  if (!PLATFORM_ID_RE.test(platform) || WINDOWS_RESERVED_NAME_RE.test(platform)) {
+    throw policyError(`Invalid platform identifier: ${listing.platform}`, 'LISTING_KIT_INVALID_PLATFORM');
+  }
   if (platform === 'zsxq' && listing.delivery_mode !== 'disabled') {
-    throw new Error('zsxq must remain disabled');
+    throw policyError('zsxq must remain disabled', 'LISTING_KIT_CHANNEL_DISABLED');
   }
-  if (platform === 'x_twitter' && listing.delivery_mode !== 'listing_kit_manual') {
-    throw new Error('x_twitter only permits delivery_mode=listing_kit_manual');
+  if (platform === 'x_twitter' && listing.delivery_mode !== 'listing_kit_manual' && listing.delivery_mode !== 'disabled') {
+    throw policyError('x_twitter only permits delivery_mode=listing_kit_manual', 'LISTING_KIT_X_MANUAL_ONLY');
   }
-  if (platform === 'hackernews' && listing.delivery_mode === 'api_draft') {
-    throw new Error('hackernews forbids api_draft');
+  if (platform === 'hackernews' && listing.delivery_mode && listing.delivery_mode !== 'manual_only') {
+    throw policyError('hackernews only permits delivery_mode=manual_only', 'LISTING_KIT_HN_MANUAL_ONLY');
   }
-  if ((platform === 'creem' || platform === 'dodo') && listing.product_type === 'manual_service') {
-    throw new Error(`${platform} forbids product_type=manual_service`);
+  const normalizedProductType = String(listing.product_type || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+  if ((platform === 'creem' || platform === 'dodo') && normalizedProductType === 'manual_service') {
+    throw policyError(`${platform} forbids product_type=manual_service`, 'LISTING_KIT_FORBIDDEN_PRODUCT_TYPE');
   }
-  if ((platform === 'xiaobot' || platform === 'zsxq') && listing.channel_role === 'offline_zip_cashier') {
-    throw new Error(`${platform} cannot act as offline_zip_cashier`);
+  if (platform === 'xiaobot') {
+    if (listing.channel_role === 'offline_zip_cashier') {
+      throw policyError('xiaobot cannot act as offline_zip_cashier', 'LISTING_KIT_INVALID_ROLE');
+    }
+    if (listing.delivery_mode && listing.delivery_mode !== 'listing_kit_manual') {
+      throw policyError('xiaobot only permits delivery_mode=listing_kit_manual', 'LISTING_KIT_XIAOBOT_MANUAL_ONLY');
+    }
   }
+  if (platform === 'zsxq' && listing.channel_role === 'offline_zip_cashier') {
+    throw policyError('zsxq cannot act as offline_zip_cashier', 'LISTING_KIT_INVALID_ROLE');
+  }
+
+  for (const f of Array.isArray(listing.files) ? listing.files : []) assertSafeRelPath(f?.path);
+
   if (platform === 'xiaohongshu') {
     if (listing.delivery_mode !== 'listing_kit_manual') {
-      throw new Error('xiaohongshu only permits delivery_mode=listing_kit_manual');
+      throw policyError('xiaohongshu only permits delivery_mode=listing_kit_manual', 'LISTING_KIT_XHS_MANUAL_ONLY');
     }
-    const checkBlob = [
+    const defaultNote = LISTING_KIT_PLATFORMS.xiaohongshu.compliance_note;
+    const defaultChecklist = new Set(LISTING_KIT_PLATFORMS.xiaohongshu.checklist);
+    const customNote = listing.compliance_note && listing.compliance_note !== defaultNote ? listing.compliance_note : null;
+    const customChecklist = Array.isArray(listing.checklist)
+      ? listing.checklist.filter((item) => !defaultChecklist.has(item))
+      : [];
+    const rawParts = [
       listing.title,
       listing.summary,
       listing.description_md,
-      ...(listing.tags || []),
+      listing.dashboard_url,
+      customNote,
+      ...(Array.isArray(listing.tags) ? listing.tags : []),
+      ...customChecklist,
+      ...(Array.isArray(listing.files) ? listing.files.map((f) => f?.path) : []),
       JSON.stringify(listing.platform_overrides || {}),
-    ]
-      .filter(Boolean)
-      .join('\n');
-    if (XHS_DIVERSION_RE.test(checkBlob)) {
-      throw new Error('xiaohongshu forbids external redirect / diversion CTA');
+    ].filter(Boolean);
+    const normalizedBlob = normalizeForDiversionCheck(rawParts.join('\n'));
+    const compactBlob = normalizedBlob.replace(/\s+/g, '');
+    if (XHS_DIVERSION_RE.test(normalizedBlob) || XHS_DIVERSION_COMPACT_RE.test(compactBlob)) {
+      throw policyError('xiaohongshu forbids external redirect / diversion CTA', 'LISTING_KIT_XHS_DIVERSION_BLOCKED');
     }
   }
-  for (const f of listing.files || []) assertSafeRelPath(f.path);
 
   const meta = LISTING_KIT_PLATFORMS[platform] || null;
   let template = DEFAULT_TEMPLATE;
@@ -211,15 +274,15 @@ export function renderListingGuide(
     if (fs.existsSync(candidate)) {
       const realCandidate = fs.realpathSync.native(candidate);
       const rel = path.relative(realRoot, realCandidate);
-      if (rel.startsWith('..') || path.isAbsolute(rel)) {
-        throw new Error(`Template path escapes templatesDir: ${platform}`);
+      if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+        throw policyError(`Template path escapes templatesDir: ${platform}`, 'LISTING_KIT_TEMPLATE_ESCAPE');
       }
       template = fs.readFileSync(realCandidate, 'utf8').replace(/^\uFEFF/, '');
     }
   }
 
   const filesList =
-    (listing.files || [])
+    (Array.isArray(listing.files) ? listing.files : [])
       .map((f) => `- \`${f.path}\` (${f.size_bytes ?? 0} bytes, under_10mb=${Boolean(f.under_10mb)})`)
       .join('\n') || '- (none)';
   const checklistItems = Array.isArray(listing.checklist)
@@ -287,27 +350,45 @@ export function resolveListingKitTargets(platformArg, fallbackPlatform = null) {
   return out;
 }
 
+function assertNotSymlinkIfExists(targetPath, label) {
+  if (!fs.existsSync(targetPath)) return;
+  const st = fs.lstatSync(targetPath);
+  if (st.isSymbolicLink()) {
+    throw policyError(`Refusing to write through symbolic link (${label}): ${targetPath}`, 'LISTING_KIT_SYMLINK_ESCAPE');
+  }
+}
+
 export function buildListingKitBundle(
   baseInput = {},
   { platform = null, platforms = null, templatesDir = undefined, outDir = null, dryRun = true } = {}
 ) {
   const targetPlatforms = resolveListingKitTargets(platforms ?? platform, baseInput.platforms ?? baseInput.platform);
   if (targetPlatforms.length === 0) {
-    throw new Error('No target platforms resolved for listing-kit');
+    throw policyError('No target platforms resolved for listing-kit', 'LISTING_KIT_EMPTY_PLATFORMS');
+  }
+
+  // Strictly enforce known catalog platforms so typos (e.g. xiaohongshuu) cannot bypass guards.
+  for (const plat of targetPlatforms) {
+    if (!Object.prototype.hasOwnProperty.call(LISTING_KIT_PLATFORMS, plat)) {
+      throw policyError(
+        `Unknown listing-kit platform: ${plat} (supported: ${Object.keys(LISTING_KIT_PLATFORMS).join(', ')})`,
+        'LISTING_KIT_UNKNOWN_PLATFORM'
+      );
+    }
   }
 
   const kits = [];
   for (const plat of targetPlatforms) {
-    const meta = LISTING_KIT_PLATFORMS[plat] || null;
+    const meta = LISTING_KIT_PLATFORMS[plat];
     const merged = {
       ...baseInput,
       platform: plat,
-      region: baseInput.region || meta?.region || 'unknown',
-      delivery_mode: baseInput.delivery_mode || meta?.delivery_mode || 'listing_kit_manual',
-      channel_role: baseInput.channel_role || meta?.channel_role || undefined,
-      dashboard_url: baseInput.dashboard_url || meta?.dashboard_hint || '',
-      compliance_note: baseInput.compliance_note || meta?.compliance_note || '',
-      checklist: baseInput.checklist || meta?.checklist || undefined,
+      region: meta.region,
+      delivery_mode: baseInput.delivery_mode || meta.delivery_mode,
+      channel_role: baseInput.channel_role || meta.channel_role,
+      dashboard_url: baseInput.dashboard_url || meta.dashboard_hint,
+      compliance_note: meta.compliance_note,
+      checklist: baseInput.checklist || meta.checklist,
       files: Array.isArray(baseInput.files) ? baseInput.files : [],
     };
     const guideMd = renderListingGuide(merged, templatesDir === undefined ? {} : { templatesDir });
@@ -316,20 +397,34 @@ export function buildListingKitBundle(
 
     if (!dryRun && outDir) {
       const rootAbs = path.resolve(outDir);
-      const platDir = path.resolve(rootAbs, plat);
-      const rel = path.relative(rootAbs, platDir);
-      if (rel.startsWith('..') || path.isAbsolute(rel)) {
-        throw new Error(`Output directory escapes outDir for platform: ${plat}`);
+      fs.mkdirSync(rootAbs, { recursive: true });
+      const realRoot = fs.realpathSync.native(rootAbs);
+      const platDir = path.resolve(realRoot, plat);
+      const rel = path.relative(realRoot, platDir);
+      if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+        throw policyError(`Output directory escapes outDir for platform: ${plat}`, 'LISTING_KIT_OUTPUT_ESCAPE');
       }
+      assertNotSymlinkIfExists(platDir, 'platformDir');
       fs.mkdirSync(platDir, { recursive: true });
-      fs.writeFileSync(guidePath, guideMd, 'utf8');
+      const realPlatDir = fs.realpathSync.native(platDir);
+      const realRel = path.relative(realRoot, realPlatDir);
+      if (realRel === '..' || realRel.startsWith(`..${path.sep}`) || path.isAbsolute(realRel)) {
+        throw policyError(`Resolved platform directory escapes outDir: ${plat}`, 'LISTING_KIT_SYMLINK_ESCAPE');
+      }
+
+      const safeGuidePath = path.join(realPlatDir, 'listing-guide.md');
+      const safeManifestPath = path.join(realPlatDir, 'listing-manifest.json');
+      assertNotSymlinkIfExists(safeGuidePath, 'listing-guide.md');
+      assertNotSymlinkIfExists(safeManifestPath, 'listing-manifest.json');
+
+      fs.writeFileSync(safeGuidePath, guideMd, 'utf8');
       fs.writeFileSync(
-        manifestPath,
+        safeManifestPath,
         `${JSON.stringify(
           {
             schema_version: '1.0',
             platform: plat,
-            label: meta?.label || plat,
+            label: meta.label,
             region: merged.region,
             delivery_mode: merged.delivery_mode,
             dashboard_url: merged.dashboard_url,
@@ -348,12 +443,12 @@ export function buildListingKitBundle(
 
     kits.push({
       platform: plat,
-      label: meta?.label || plat,
+      label: meta.label,
       region: merged.region,
       delivery_mode: merged.delivery_mode,
       dashboard_url: merged.dashboard_url,
       compliance_note: merged.compliance_note,
-      checklist: merged.checklist || [],
+      checklist: merged.checklist,
       files: merged.files,
       guide_md: guideMd,
       dry_run: Boolean(dryRun),

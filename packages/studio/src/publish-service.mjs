@@ -1714,7 +1714,19 @@ export class PublishService {
   }
 
   async previewListingKit({ sourceKey = null, platform = null, platforms = null, overrides = {}, input = null } = {}) {
-    let baseInput = input && typeof input === 'object' ? { ...input } : {};
+    const ALLOWED_CONTENT_KEYS = ['title', 'summary', 'description_md', 'tags', 'files', 'platform_overrides'];
+    const pickAllowed = (obj) => {
+      if (!obj || typeof obj !== 'object') return {};
+      const out = {};
+      for (const k of ALLOWED_CONTENT_KEYS) {
+        if (Object.prototype.hasOwnProperty.call(obj, k) && obj[k] !== undefined) {
+          out[k] = obj[k];
+        }
+      }
+      return out;
+    };
+
+    let baseInput = pickAllowed(input);
     if (sourceKey) {
       const { sources } = await this.getSources();
       const resolved = await resolveArticleBySourceKey(sources, sourceKey);
@@ -1736,7 +1748,7 @@ export class PublishService {
     }
     const merged = {
       ...baseInput,
-      ...(overrides && typeof overrides === 'object' ? overrides : {}),
+      ...pickAllowed(overrides),
     };
     // Studio preview is strictly read-only (dryRun: true, zero disk writes, zero outbound network).
     return buildListingKitBundle(merged, {
