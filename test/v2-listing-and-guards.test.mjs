@@ -87,6 +87,6 @@ test('Public repo hygiene scan: zero GPL-3.0 bundle refs, secrets, or private pr
   ];
   for (const rel of v2Files) {
     const content = fs.readFileSync(path.join(repoRoot, rel), 'utf8');
-    assert.equal(/wechatsync|¥499|D:\\GoogleDrive|ROADMAP_V2_2|AIza[0-9A-Za-z_-]{30,}|ghp_[a-zA-Z0-9]{30,}/i.test(content), false, `Leak detected in ${rel}`);
+    assert.equal(/wechatsync|¥499|D:\\GoogleDrive|ROADMAP_V2_2|AIza[0-9A-Za-z_-]{30,}|ghp_[a-zA-Z0-9]{30,}|sk-(?:proj-)?[a-zA-Z0-9_-]{20,}/i.test(content), false, `Leak detected in ${rel}`);
   }
 });
