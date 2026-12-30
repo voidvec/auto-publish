@@ -67,10 +67,10 @@ const HELP = `pub - auto-publish 多平台统一发布总入口
   pub hexo --markdown <file.md> --hexo-repo <dir> [--slug <slug>] [--base-url <url>] [--permalink <pattern>] [--dry-run|--no-dry-run] [--force]
   pub copypack --markdown <file.md> [--platform medium|reddit|hn] [--canonical-url <url>] [--subreddit <name>] [--hn-type show_hn|story]
   pub listing-kit [--input <listing.json|article.md>] [--platform <id|a,b|all|domestic|overseas>] [--out <dir>] [--dry-run|--no-dry-run] [--json]
-  pub youtube --input <payload.json> [--dry-run]
-  pub creem --input <payload.json> [--dry-run]
-  pub gumroad --input <payload.json> [--dry-run]
-  pub leanpub --input <payload.json> [--dry-run]
+  pub youtube --input <payload.json> [--dry-run]  (skeleton: --no-dry-run is blocked)
+  pub creem --input <payload.json> [--dry-run]    (skeleton: --no-dry-run is blocked)
+  pub gumroad --input <payload.json> [--dry-run]  (skeleton: --no-dry-run is blocked)
+  pub leanpub --input <payload.json> [--dry-run]  (skeleton: --no-dry-run is blocked)
 
 示例:
   node packages/cli/bin/pub.mjs juejin --markdown ./packages/juejin/examples/sample-article.md --taxonomy ./packages/juejin/examples/juejin-taxonomy.sample.json --dry-run
@@ -679,9 +679,19 @@ export async function runPubCli(argv = process.argv.slice(2)) {
       const outDir = getFlagValue(rest, '--out');
       const templatesDir = getFlagValue(rest, '--templates-dir') || undefined;
       const jsonMode = rest.includes('--json');
-      const dryRun = !rest.includes('--no-dry-run');
+      const hasDryRunFlag = rest.includes('--dry-run');
+      const hasNoDryRunFlag = rest.includes('--no-dry-run');
+      if (hasDryRunFlag && hasNoDryRunFlag) {
+        process.stderr.write(`${JSON.stringify({ ok: false, exitCode: EXIT_CODES.ERROR, message: '参数冲突：不能同时传入 --dry-run 与 --no-dry-run' }, null, 2)}\n`);
+        return EXIT_CODES.ERROR;
+      }
+      const dryRun = !hasNoDryRunFlag;
 
       if (!inputPath) {
+        if (!dryRun) {
+          process.stderr.write(`${JSON.stringify({ ok: false, exitCode: EXIT_CODES.ERROR, message: '--no-dry-run 需要配合 --input 与 --out <dir> 使用' }, null, 2)}\n`);
+          return EXIT_CODES.ERROR;
+        }
         const platforms = listListingKitPlatforms({
           region: platformArg === 'domestic' || platformArg === 'overseas' ? platformArg : null,
         });
@@ -700,15 +710,25 @@ export async function runPubCli(argv = process.argv.slice(2)) {
         return EXIT_CODES.OK;
       }
 
+      if (!dryRun && !outDir) {
+        process.stderr.write(`${JSON.stringify({ ok: false, exitCode: EXIT_CODES.ERROR, message: '--no-dry-run 必须同时指定 --out <dir>' }, null, 2)}\n`);
+        return EXIT_CODES.ERROR;
+      }
+
       const resolvedInput = path.resolve(inputPath);
-      if (!fs.existsSync(resolvedInput)) {
-        process.stderr.write(`${JSON.stringify({ ok: false, exitCode: EXIT_CODES.ERROR, message: `输入文件不存在: ${inputPath}` }, null, 2)}\n`);
+      if (!fs.existsSync(resolvedInput) || !fs.statSync(resolvedInput).isFile()) {
+        process.stderr.write(`${JSON.stringify({ ok: false, exitCode: EXIT_CODES.ERROR, message: `输入文件不存在或不是普通文件: ${inputPath}` }, null, 2)}\n`);
         return EXIT_CODES.ERROR;
       }
 
       let baseInput;
       if (resolvedInput.toLowerCase().endsWith('.json')) {
-        baseInput = JSON.parse(fs.readFileSync(resolvedInput, 'utf8').replace(/^\uFEFF/, ''));
+        try {
+          baseInput = JSON.parse(fs.readFileSync(resolvedInput, 'utf8').replace(/^\uFEFF/, ''));
+        } catch (parseErr) {
+          process.stderr.write(`${JSON.stringify({ ok: false, exitCode: EXIT_CODES.ERROR, code: 'INVALID_JSON', message: `JSON 解析失败 (${inputPath}): ${parseErr.message}` }, null, 2)}\n`);
+          return EXIT_CODES.ERROR;
+        }
       } else {
         const article = await loadMarkdownArticle(resolvedInput, { stripLeadingComments: true });
         baseInput = {
@@ -739,13 +759,29 @@ export async function runPubCli(argv = process.argv.slice(2)) {
     }
     if (platform === 'youtube' || platform === 'creem' || platform === 'gumroad' || platform === 'leanpub') {
       const inputPath = getFlagValue(rest, '--input');
-      const dryRun = !rest.includes('--no-dry-run');
+      const hasDryRunFlag = rest.includes('--dry-run');
+      const hasNoDryRunFlag = rest.includes('--no-dry-run');
+      if (hasDryRunFlag && hasNoDryRunFlag) {
+        process.stderr.write(`${JSON.stringify({ ok: false, exitCode: EXIT_CODES.ERROR, message: '参数冲突：不能同时传入 --dry-run 与 --no-dry-run' }, null, 2)}\n`);
+        return EXIT_CODES.ERROR;
+      }
+      const dryRun = !hasNoDryRunFlag;
       if (!inputPath) {
         process.stderr.write(`${JSON.stringify({ ok: false, exitCode: EXIT_CODES.ERROR, message: `缺少 --input <payload.json>（${platform} 默认 --dry-run，不触发真实外网发布）` }, null, 2)}\n`);
         return EXIT_CODES.ERROR;
       }
       const resolvedInput = path.resolve(inputPath);
-      const payload = JSON.parse(fs.readFileSync(resolvedInput, 'utf8').replace(/^\uFEFF/, ''));
+      if (!fs.existsSync(resolvedInput) || !fs.statSync(resolvedInput).isFile()) {
+        process.stderr.write(`${JSON.stringify({ ok: false, exitCode: EXIT_CODES.ERROR, message: `输入文件不存在或不是普通文件: ${inputPath}` }, null, 2)}\n`);
+        return EXIT_CODES.ERROR;
+      }
+      let payload;
+      try {
+        payload = JSON.parse(fs.readFileSync(resolvedInput, 'utf8').replace(/^\uFEFF/, ''));
+      } catch (parseErr) {
+        process.stderr.write(`${JSON.stringify({ ok: false, exitCode: EXIT_CODES.ERROR, code: 'INVALID_JSON', message: `JSON 解析失败 (${inputPath}): ${parseErr.message}` }, null, 2)}\n`);
+        return EXIT_CODES.ERROR;
+      }
       let result;
       if (platform === 'youtube') {
         const adapter = new YoutubeAdapter();
@@ -761,6 +797,9 @@ export async function runPubCli(argv = process.argv.slice(2)) {
         result = await adapter.triggerJob(payload, { dryRun });
       }
       process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+      if (result?.ok === false && Number.isInteger(result.exitCode)) {
+        return result.exitCode;
+      }
       return EXIT_CODES.OK;
     }
 
