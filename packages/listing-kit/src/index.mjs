@@ -217,7 +217,7 @@ export function renderListingGuide(
   if (platform === 'x_twitter' && listing.delivery_mode !== 'listing_kit_manual' && listing.delivery_mode !== 'disabled') {
     throw policyError('x_twitter only permits delivery_mode=listing_kit_manual', 'LISTING_KIT_X_MANUAL_ONLY');
   }
-  if (platform === 'hackernews' && listing.delivery_mode && listing.delivery_mode !== 'manual_only') {
+  if (platform === 'hackernews' && listing.delivery_mode !== 'manual_only') {
     throw policyError('hackernews only permits delivery_mode=manual_only', 'LISTING_KIT_HN_MANUAL_ONLY');
   }
   const normalizedProductType = String(listing.product_type || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
