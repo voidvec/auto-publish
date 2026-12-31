@@ -52,7 +52,15 @@ import {
 } from '@auto-publish/devto';
 import { PHASE_B_PLATFORMS } from '@auto-publish/copypack';
 import { suggestSlugFromArticle } from '@auto-publish/hexo';
-import { buildListingKitBundle, listListingKitPlatforms } from '@presskit/listing-kit';
+import {
+  LISTING_KIT_PLATFORMS,
+  buildListingKitBundle,
+  listListingKitPlatforms,
+  YoutubeAdapter,
+  CreemAdapter,
+  GumroadAdapter,
+  LeanpubAdapter,
+} from '@presskit/listing-kit';
 import {
   loadSourcesConfig,
   scanSourceArticles,
@@ -266,13 +274,25 @@ export class PublishService {
 
     const savedPaths = saved.paths || {};
     const chromeAuto = detectChromeExecutablePath();
+    const rawSavedTaxonomy = String(savedPaths.taxonomyPath || '').trim();
+    const taxonomyMigratedFrom =
+      rawSavedTaxonomy && !existsSync(rawSavedTaxonomy) && rawSavedTaxonomy !== this.taxonomyPath
+        ? rawSavedTaxonomy
+        : null;
+    const resolvedTaxonomyPath = taxonomyMigratedFrom ? this.taxonomyPath : (rawSavedTaxonomy || this.taxonomyPath);
+    const rawSavedCompiled = String(savedPaths.compiledDir || '').trim();
+    const resolvedCompiledDir =
+      rawSavedCompiled && !existsSync(path.dirname(rawSavedCompiled))
+        ? this.compiledDir
+        : (rawSavedCompiled || this.compiledDir);
     const paths = {
       useIsolatedChrome: Boolean(savedPaths.useIsolatedChrome),
       chromeExecutablePath: String(savedPaths.chromeExecutablePath || '').trim(),
       chromeAutoDetected: chromeAuto,
       chromeProfileDir: String(savedPaths.chromeProfileDir || defaultChromeProfileDir()).trim(),
-      taxonomyPath: String(savedPaths.taxonomyPath || this.taxonomyPath).trim(),
-      compiledDir: String(savedPaths.compiledDir || this.compiledDir).trim(),
+      taxonomyPath: resolvedTaxonomyPath,
+      taxonomyMigratedFrom,
+      compiledDir: resolvedCompiledDir,
       dbPath: this.store.dbPath,
     };
 
@@ -1189,6 +1209,20 @@ export class PublishService {
         warnings,
         diagnosis,
       };
+
+      if (!results[platform].ok) {
+        const firstMsg =
+          errors[0]?.message ||
+          diagnosis?.detail ||
+          diagnosis?.title ||
+          '预检未通过';
+        this.store.appendAuditLog({
+          platform,
+          stage: 'PRECHECK_FAILED',
+          exitCode: diagnosis?.exitCode ?? EXIT_CODES.POLICY_BLOCKED,
+          message: redactSecrets(`[预检] ${sourceKey}：${firstMsg}`),
+        });
+      }
     }
 
     const batchPreviewHash = sha256(
@@ -1305,8 +1339,22 @@ export class PublishService {
           stage: 'DONE',
           exit_code: EXIT_CODES.OK,
           draft_url: rec?.draft_url || buildPlatformDraftUrl(job.platform, rec?.draft_id),
-          warnings: [{ level: 'WARN', code: 'SKIP_UNCHANGED', message: '内容未变更，已复用现有草稿' }],
+          warnings: [
+            {
+              level: 'WARN',
+              code: 'SKIP_UNCHANGED',
+              message: '内容与上次草稿完全一致，已跳过重复推送（未向远端新发草稿；如需重推请修改内容或勾选强制重推）',
+            },
+          ],
           finished_at: new Date().toISOString(),
+        });
+        this.store.appendAuditLog({
+          jobId: job.job_id,
+          platform: job.platform,
+          stage: 'SKIPPED',
+          exitCode: EXIT_CODES.OK,
+          durationMs: Date.now() - startTs,
+          message: `[跳过] ${job.source_key} 内容未变更，复用已有草稿 ${rec?.draft_url || rec?.draft_id || '-'}`,
         });
         return;
       }
@@ -1751,11 +1799,105 @@ export class PublishService {
       ...pickAllowed(overrides),
     };
     // Studio preview is strictly read-only (dryRun: true, zero disk writes, zero outbound network).
-    return buildListingKitBundle(merged, {
-      platform,
-      platforms,
-      dryRun: true,
+    try {
+      return buildListingKitBundle(merged, {
+        platform,
+        platforms,
+        dryRun: true,
+      });
+    } catch (err) {
+      this.store.appendAuditLog({
+        platform: String(platform || (Array.isArray(platforms) ? platforms.join(',') : 'listing-kit')),
+        stage: 'PRECHECK_FAILED',
+        exitCode: typeof err?.exitCode === 'number' ? err.exitCode : EXIT_CODES.POLICY_BLOCKED,
+        message: redactSecrets(`[上架包预检] ${err?.message || String(err)}`),
+      });
+      throw err;
+    }
+  }
+
+  async previewOfficialAdapter({ platform = '', payload = {} } = {}) {
+    const plat = String(platform || '').trim().toLowerCase();
+    try {
+      let result;
+      if (plat === 'youtube') {
+        result = await new YoutubeAdapter().createPrivateUploadSession(payload, { dryRun: true });
+      } else if (plat === 'creem') {
+        result = await new CreemAdapter().prepareDraftProductAndFiles(payload, { dryRun: true });
+      } else if (plat === 'gumroad') {
+        result = await new GumroadAdapter().uploadAndAttachFile(payload, { dryRun: true });
+      } else if (plat === 'leanpub') {
+        result = await new LeanpubAdapter().triggerJob(payload, { dryRun: true });
+      } else {
+        throw new PolicyBlockedError(`不支持的官方 API 骨架平台：${platform}（支持 youtube / creem / gumroad / leanpub）`);
+      }
+      this.store.appendAuditLog({
+        platform: plat,
+        stage: 'API_SKELETON_DRYRUN',
+        exitCode: EXIT_CODES.OK,
+        message: `[协议预览] ${plat} dry-run 请求构造成功（未触发外网发布）`,
+      });
+      return result;
+    } catch (err) {
+      this.store.appendAuditLog({
+        platform: plat || 'official-api',
+        stage: 'PRECHECK_FAILED',
+        exitCode: typeof err?.exitCode === 'number' ? err.exitCode : EXIT_CODES.POLICY_BLOCKED,
+        message: redactSecrets(`[协议预检] ${plat || 'unknown'}：${err?.message || String(err)}`),
+      });
+      throw err;
+    }
+  }
+
+  recordManualListing({ platform = '', sourceKey = '', title = '', url = '', state = 'PUBLISHED' } = {}) {
+    const plat = String(platform || '').trim().toLowerCase();
+    const allowedManual = new Set([
+      ...Object.keys(LISTING_KIT_PLATFORMS),
+      'youtube',
+      'creem',
+      'gumroad',
+      'leanpub',
+      'medium',
+      'reddit',
+      'hn',
+    ]);
+    if (!allowedManual.has(plat)) {
+      throw new PolicyBlockedError(`不支持人工登记的平台：${platform}`);
+    }
+    const cleanTitle = String(title || '').trim() || `${plat} 上架记录`;
+    const cleanKey = String(sourceKey || '').trim() || `manual:${plat}:${sha256(`${plat}:${cleanTitle}`).slice(0, 12)}`;
+    const cleanUrl = String(url || '').trim();
+    if (cleanUrl) {
+      let parsed;
+      try {
+        parsed = new URL(cleanUrl);
+      } catch {
+        throw new PolicyBlockedError(`登记链接格式非法：${cleanUrl}`);
+      }
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+        throw new PolicyBlockedError(`仅支持 http/https 链接：${cleanUrl}`);
+      }
+    }
+    const normalizedState = state === 'DRAFT' ? SQLITE_STATES.DRAFT : SQLITE_STATES.PUBLISHED;
+    const record = this.store.upsertRecord({
+      platform: plat,
+      source_key: cleanKey,
+      source_path: null,
+      title: cleanTitle,
+      content_hash: sha256(JSON.stringify({ plat, cleanTitle, cleanUrl })),
+      state: normalizedState,
+      draft_id: null,
+      draft_url: cleanUrl || null,
+      article_url: normalizedState === SQLITE_STATES.PUBLISHED ? (cleanUrl || null) : null,
+      last_error: null,
     });
+    this.store.appendAuditLog({
+      platform: plat,
+      stage: 'MANUAL_RECORD',
+      exitCode: EXIT_CODES.OK,
+      message: `人工登记 ${plat} (${normalizedState})：${cleanTitle}${cleanUrl ? ` ${cleanUrl}` : ''}`,
+    });
+    return record;
   }
 
   listAuditLogs(filter = {}) {
