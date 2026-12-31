@@ -186,7 +186,7 @@ flowchart TB
     "核对 .env 中的 WECHATSYNC_TOKEN 与扩展内一致"
   ],
   "quickAction": { "type": "probe_and_retry", "label": "我已打开，重测并继续" },
-  "copyCommand": "Start-Process chrome.exe -ArgumentList '--user-data-dir=D:\\work\\chrome-profiles\\publish-pilot'"
+  "copyCommand": "Start-Process chrome.exe -ArgumentList '--user-data-dir=<path-to-chrome-profile>'"
 }
 ```
 

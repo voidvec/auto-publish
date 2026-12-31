@@ -140,7 +140,7 @@ export function assertSafeHexoRepoDir(hexoRepoDir, sourceRoots = []) {
 }
 
 /**
- * Read-only loader for blog-source governance files (source/_data/tags.yml, categories.yml, source/CNAME).
+ * Read-only loader for Hexo blog governance files (source/_data/tags.yml, categories.yml, source/CNAME).
  * Never mutates any _data/*.yml file.
  */
 export async function loadHexoBlogGovernance(realRepoDir) {
@@ -309,7 +309,7 @@ function formatHexoDate(dateObj = new Date()) {
 }
 
 export function deriveHexoCanonicalUrl({
-  blogCanonicalBaseUrl = `${HTTPS}//blog.c0ding.cc`,
+  blogCanonicalBaseUrl = '',
   permalinkPattern = 'posts/:abbrlink/',
   abbrlink = '',
   slug = '',
@@ -338,7 +338,7 @@ export async function exportHexoDraft(options = {}) {
   const {
     hexoRepoDir,
     sourceRoots = [],
-    blogCanonicalBaseUrl = `${HTTPS}//blog.c0ding.cc`,
+    blogCanonicalBaseUrl = '',
     permalinkPattern = 'posts/:abbrlink/',
     title,
     body,
@@ -388,7 +388,7 @@ export async function exportHexoDraft(options = {}) {
         level: 'WARN',
         code: 'HEXO_TAG_NOT_IN_WHITELIST',
         field: 'tags',
-        message: `以下标签不在 blog-source/source/_data/tags.yml 白名单内：${unknownTags.join('、')}（迁入 _posts 前需先登记或替换，否则 tools/meta-check.py 会拦截）`,
+        message: `以下标签不在 Hexo 仓库 source/_data/tags.yml 白名单内：${unknownTags.join('、')}（迁入 _posts 前需先登记或替换，否则 meta-check 会拦截）`,
       });
     }
   }
@@ -421,7 +421,7 @@ export async function exportHexoDraft(options = {}) {
       level: 'WARN',
       code: 'HEXO_LOCAL_IMAGES_DETECTED',
       field: 'images',
-      message: `检测到 ${localImgs.length} 张本地相对路径图片（如 ${localImgs[0].src}）；blog-source 未开启 post_asset_folder，建议将图片放入 source/images/${slug}/ 并改用 /images/${slug}/... 引用`,
+      message: `检测到 ${localImgs.length} 张本地相对路径图片（如 ${localImgs[0].src}）；若未开启 post_asset_folder，建议将图片放入 source/images/${slug}/ 并改用 /images/${slug}/... 引用`,
     });
   }
 

@@ -1,8 +1,8 @@
 ---
-name: auto-publish
+name: presskit-publish
 description: 多平台（掘金 / 知乎 / CSDN / 微信公众号 / Dev.to）安全自动化草稿发布助手。通过 stdio MCP（pub mcp）与本地 Studio 共用 SQLite 台账，严格遵循只读原稿、先预检后推草稿、单次批量上限 5 篇及人工终审红线。
 ---
-# auto-publish Agent 操作手册（Phase 3 MCP）
+# presskit-publish Agent 操作手册（Phase 3 MCP）
 
 ## 1. 启动与 MCP 客户端挂载
 
@@ -11,14 +11,14 @@ description: 多平台（掘金 / 知乎 / CSDN / 微信公众号 / Dev.to）安
 ```json
 {
   "mcpServers": {
-    "auto-publish": {
+    "presskit-publish": {
       "command": "node",
       "args": [
         "--env-file-if-exists=.env",
-        "<path-to-auto-publish>/packages/cli/bin/pub.mjs",
+        "<path-to-presskit-publish>/packages/cli/bin/pub.mjs",
         "mcp"
       ],
-      "cwd": "<path-to-auto-publish>"
+      "cwd": "<path-to-presskit-publish>"
     }
   }
 }

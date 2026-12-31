@@ -41,7 +41,7 @@ export const DEFAULT_TIMEOUTS = Object.freeze({
 export const DEFAULT_PLATFORM_DEFAULTS = Object.freeze({
   juejin: { defaultCategory: '后端', defaultTags: [] },
   zhihu: {
-    twoHopAllowlist: ['github.com/voidvec/*', 'blog.c0ding.cc', 'voidvec.github.io'],
+    twoHopAllowlist: [],
     defaultAiDisclosure: 'none',
   },
   csdn: {
@@ -64,7 +64,7 @@ export const DEFAULT_PLATFORM_DEFAULTS = Object.freeze({
   },
   hexo: {
     hexoRepoDir: '',
-    blogCanonicalBaseUrl: 'https://blog.c0ding.cc',
+    blogCanonicalBaseUrl: '',
     permalinkPattern: 'posts/:abbrlink/',
     disableNunjucksDefault: true,
   },

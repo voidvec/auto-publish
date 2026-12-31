@@ -229,7 +229,7 @@ test('Security regression: Hexo blocks overwrite when existingRecord lacks conte
         exportHexoDraft({
           hexoRepoDir: hexoRepo,
           sourceRoots: [path.join(tmpDir, 'articles')],
-          blogCanonicalBaseUrl: 'https://blog.c0ding.cc',
+          blogCanonicalBaseUrl: 'https://blog.example.com',
           title: 'Test Post',
           body: 'Body content',
           slug: 'existing-post',
@@ -241,7 +241,7 @@ test('Security regression: Hexo blocks overwrite when existingRecord lacks conte
     );
 
     // probeCanonicalUrl rejects cross-origin / HTTP downgrade redirect
-    const redirectProbe = await probeCanonicalUrl('https://blog.c0ding.cc/posts/abc/', 'Test Post', {
+    const redirectProbe = await probeCanonicalUrl('https://blog.example.com/posts/abc/', 'Test Post', {
       fetchImpl: async () => ({
         status: 302,
         headers: new Headers({ location: 'http://127.0.0.1:4318/api/settings' }),
@@ -251,8 +251,8 @@ test('Security regression: Hexo blocks overwrite when existingRecord lacks conte
     assert.equal(redirectProbe.reason, 'REDIRECT_CROSS_ORIGIN');
 
     // probeCanonicalUrl caps response reading without OOM
-    const hugeBody = `<html><head><link rel="canonical" href="https://blog.c0ding.cc/posts/abc/"></head><body>${'x'.repeat(500_000)}</body></html>`;
-    const cappedProbe = await probeCanonicalUrl('https://blog.c0ding.cc/posts/abc/', 'Test Post', {
+    const hugeBody = `<html><head><link rel="canonical" href="https://blog.example.com/posts/abc/"></head><body>${'x'.repeat(500_000)}</body></html>`;
+    const cappedProbe = await probeCanonicalUrl('https://blog.example.com/posts/abc/', 'Test Post', {
       maxBodyBytes: 4096,
       fetchImpl: async () => new Response(hugeBody, { status: 200 }),
     });

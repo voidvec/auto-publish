@@ -3,13 +3,13 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>auto-publish Studio · 多平台草稿发布台</title>
+  <title>presskit-publish Studio · 多平台草稿发布台</title>
   <link rel="stylesheet" href="/assets/studio.css" />
 </head>
 <body>
   <header>
     <div class="brand">
-      <span>auto-publish Studio</span>
+      <span>presskit-publish Studio</span>
       <span class="badge-readonly">只读原稿 · 仅推草稿箱</span>
     </div>
     <div class="tabs">
@@ -252,7 +252,7 @@
             <span id="cred-badge-devto" class="pill">检测中</span>
           </div>
           <div class="stack" style="gap:10px;">
-            <div class="field"><label>Hexo 博客仓库目录（仅写 source/_drafts，绝不自动 git push）</label><input id="set-hexo-repo" placeholder="本地 blog-source 仓库路径" oninput="markSettingsDirty()" /></div>
+            <div class="field"><label>Hexo 博客仓库目录（仅写 source/_drafts，绝不自动 git push）</label><input id="set-hexo-repo" placeholder="本地 Hexo 仓库路径" oninput="markSettingsDirty()" /></div>
             <div class="override-grid" style="margin-top:0;">
               <div class="field"><label>Hexo 自有博客域名（Canonical）</label><input id="set-hexo-base-url" placeholder="自有博客根域名" oninput="markSettingsDirty()" /></div>
               <div class="field"><label>Hexo Permalink 模板</label><input id="set-hexo-permalink" placeholder="posts/:abbrlink/" oninput="markSettingsDirty()" /></div>
