@@ -129,7 +129,7 @@ flowchart TB
 
 ### 5.1 Hexo 自有博客导出器（`voidvec.github.io` / `blog.c0ding.cc`）
 - **安全约束（P0-6 修复）**：
-  1. 配置项 `hexoRepoDir`（Hexo 根目录，如 `D:/work/development/Repos/blog`）与 `blogCanonicalBaseUrl`（如 `blog.c0ding.cc/posts/` 对应的 HTTPS 前缀）；
+  1. 配置项 `hexoRepoDir`（Hexo 根目录，如 `<path-to-blog-repo>`）与 `blogCanonicalBaseUrl`（如 `blog.c0ding.cc/posts/` 对应的 HTTPS 前缀）；
   2. 保存配置及导出前校验 `realpath(hexoRepoDir)` **严禁与任何 `sources` 只读根目录存在包含或重叠关系**，彻底杜绝自循环；
   3. `slug` 强制匹配 `^[a-z0-9]+(?:-[a-z0-9]+)*$`（拒绝 `..`、斜杠、Windows 保留设备名）；
   4. 默认写入 `source/_drafts/<slug>.md`（安全草稿态，绝不自动 `git push`）；若目标文件已存在，默认返回 `FILE_EXISTS_CONFLICT` 拒绝覆盖，除非用户勾选「允许覆盖同名草稿」。

@@ -131,7 +131,7 @@ Dev.to 官方对标签有严格语法限制（**最多 4 个、仅允许小写�
 ### 5.1 自有博客 Canonical 源站导出器（`blog-exporter`）
 
 - **配置项（纳入 WebUI「设置」页）**：
-  - `blogRepoPostsDir`：本地静态博客文章目录（如 `D:/work/development/Repos/blog/content/posts`，经过 `realpath` 沙箱校验）；
+  - `blogRepoPostsDir`：本地静态博客文章目录（如 `<path-to-blog-repo>/content/posts`，经过 `realpath` 沙箱校验）；
   - `blogCanonicalBaseUrl`：博客文章 URL 前缀（如 `blog.c0ding.cc/posts/` 对应的 HTTPS 地址）。
 - **工作流（安全、可控、不自动强推 Git）**：
   1. 在 Studio 选中英文/中文定稿，点击「导出到博客目录」→ 按博客 SSG Frontmatter 模板在 `blogRepoPostsDir` 写入 `<slug>.md`（**不修改原始宣发稿**）；

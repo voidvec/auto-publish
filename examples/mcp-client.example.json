@@ -1,13 +1,13 @@
 {
   "mcpServers": {
-    "juejin-publish": {
+    "presskit-publish": {
       "command": "node",
       "args": [
-        "./packages/juejin/bin/juejin-publish.mjs",
-        "mcp",
-        "--transport",
-        "stdio"
-      ]
+        "--env-file-if-exists=.env",
+        "<path-to-presskit-publish>/packages/cli/bin/pub.mjs",
+        "mcp"
+      ],
+      "cwd": "<path-to-presskit-publish>"
     }
   }
 }
