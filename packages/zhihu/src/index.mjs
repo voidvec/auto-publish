@@ -25,7 +25,7 @@ export const ZHIHU_CONTRACT = Object.freeze({
  */
 export function isZhihuLinkAllowed(
   urlString,
-  allowlist = ['github.com/voidvec/*', 'blog.c0ding.cc', 'voidvec.github.io']
+  allowlist = []
 ) {
   let parsed;
   try {

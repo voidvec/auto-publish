@@ -77,9 +77,9 @@ flowchart TB
 {
   "sources": [
     {
-      "id": "drogon-week1",
-      "name": "第一册首周宣发稿",
-      "root": "D:/GoogleDrive/数字产品轻量化变现计划/现代 C++ 后端实战手册/05-国内宣发与首周文章",
+      "id": "example-week1",
+      "name": "示例文章目录",
+      "root": "<path-to-your-articles-dir>",
       "include": ["**/*.md"],
       "exclude": ["**/node_modules/**", "**/.cache/**"]
     }

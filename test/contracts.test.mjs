@@ -32,7 +32,8 @@ test('policies/ 策略文件加载与合并契约（common/juejin/zhihu/csdn）'
 
   const zhihuPolicy = await loadPolicyConfig(POLICIES_DIR, 'zhihu');
   assert.equal(zhihuPolicy.require_ai_disclosure_ledger, true);
-  assert.ok(zhihuPolicy.two_hop_link_allowlist.includes('github.com/voidvec/*'));
+  assert.ok(Array.isArray(zhihuPolicy.two_hop_link_allowlist));
+  assert.equal(zhihuPolicy.two_hop_link_allowlist.length, 0);
 
   const csdnPolicy = await loadPolicyConfig(POLICIES_DIR, 'csdn');
   assert.equal(csdnPolicy.strip_leading_html_comments, true);
@@ -69,9 +70,9 @@ test('wechat-adapter 薄壳契约（无上游源码）', () => {
 test('zhihu 空壳契约、两跳外链白名单与非 dry-run RECONCILE_REQUIRED', async () => {
   assert.equal(ZHIHU_CONTRACT.bundlesUpstreamGplSource, false);
   assert.equal(typeof ZHIHU_CONTRACT.supportsRemoteDraft, 'boolean');
-  assert.equal(isZhihuLinkAllowed('https://github.com/voidvec/fulla'), true);
-  assert.equal(isZhihuLinkAllowed('https://blog.c0ding.cc/post/1'), true);
-  assert.equal(isZhihuLinkAllowed('https://voidvec.github.io/docs'), true);
+  assert.equal(isZhihuLinkAllowed('https://github.com/example/demo', ['github.com/example/*', 'blog.example.com', 'example.github.io']), true);
+  assert.equal(isZhihuLinkAllowed('https://blog.example.com/post/1', ['github.com/example/*', 'blog.example.com', 'example.github.io']), true);
+  assert.equal(isZhihuLinkAllowed('https://example.github.io/docs', ['github.com/example/*', 'blog.example.com', 'example.github.io']), true);
   assert.equal(isZhihuLinkAllowed('https://example.com/spam'), false);
 
   const adapter = new ZhihuDraftAdapter();

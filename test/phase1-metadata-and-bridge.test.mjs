@@ -64,20 +64,20 @@ test('MetadataResolver：支持运行时覆盖且绝不修改原始 Markdown 文
 });
 
 test('ZhihuDraftAdapter：两跳外链拦截、Wechatsync 实盘驱动与验证码熔断（Exit Code 5）', async () => {
-  const adapter = new ZhihuDraftAdapter();
+  const adapter = new ZhihuDraftAdapter({ allowlist: ['github.com/example/*'] });
 
   await assert.rejects(
     () => adapter.pushDraft({ dryRun: true, content: '非法外链 https://spam.example.com/buy' }),
     (err) => err.exitCode === EXIT_CODES.POLICY_BLOCKED
   );
 
-  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'auto-publish-zhihu-'));
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'presskit-publish-zhihu-'));
   const okRes = await adapter.pushDraft({
     dryRun: false,
     markdownPath: path.join(tmpDir, 'zhihu.md'),
     compiledDir: tmpDir,
     title: '知乎测试标题',
-    content: '合规链接 https://github.com/voidvec/drogon-skills',
+    content: '合规链接 https://github.com/example/demo-skills',
     token: 'test-bridge-token',
     execImpl: async () => ({
       exitCode: 0,

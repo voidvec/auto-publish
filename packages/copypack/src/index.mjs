@@ -180,7 +180,7 @@ function parseHnStructuredSections(body) {
 export function buildCopyPack(article, options = {}) {
   const policy = options.policy || {};
   const limits = policy.limits || {};
-  const blogCanonicalBaseUrl = String(options.blogCanonicalBaseUrl || `${HTTPS}//blog.c0ding.cc`).trim().replace(/\/+$/, '');
+  const blogCanonicalBaseUrl = String(options.blogCanonicalBaseUrl || '').trim().replace(/\/+$/, '');
   const canonicalProbe = options.canonicalProbe || null;
   const title = String(article.title || '').trim();
   const body = String(article.body || '');

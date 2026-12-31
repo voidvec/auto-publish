@@ -47,7 +47,7 @@ test('Phase 2 Studio：安全校验（Token / Host / Origin）+ 选稿预检推�
 
 # C++20 协程实战测试
 
-正文内容，仅包含合规链接 https://github.com/voidvec/drogon-skills 。
+正文内容，仅包含合规链接 https://github.com/example/demo-skills 。
 `;
   await fs.writeFile(mdPath, rawMd, 'utf8');
 
@@ -167,6 +167,8 @@ test('Phase 2 Studio：安全校验（Token / Host / Origin）+ 选稿预检推�
     assert.equal(listRes.json.articles.length, 1);
     const sourceKey = listRes.json.articles[0].sourceKey;
     assert.deepEqual(listRes.json.articles[0].recommendedPlatforms, ['juejin']);
+
+    await service.updateSettings({ defaults: { zhihu: { twoHopAllowlist: ['github.com/example/*'] } } });
 
     // 5. Preview + Push juejin & zhihu drafts with temporary tags override
     const previewRes = await rawRequest({

@@ -53,7 +53,7 @@ const PLATFORMS = [
   'leanpub',
 ];
 
-const HELP = `pub - auto-publish 多平台统一发布总入口
+const HELP = `pub - presskit-publish 多平台统一发布总入口
 
 用法:
   pub list
@@ -157,7 +157,7 @@ export async function runPubCli(argv = process.argv.slice(2)) {
       const dbPath = getFlagValue(rest, '--db') || undefined;
       const studio = createStudioServer({ port, sourcesConfigPath, dbPath });
       const info = await studio.listen();
-      process.stdout.write(`\nauto-publish Studio 已启动（仅监听 127.0.0.1，只读原稿）\n`);
+      process.stdout.write(`\npresskit-publish Studio 已启动（仅监听 127.0.0.1，只读原稿）\n`);
       process.stdout.write(`打开地址：${info.url}\n`);
       process.stdout.write(`按 Ctrl+C 停止服务。\n\n`);
       await new Promise((resolve) => {
@@ -625,7 +625,7 @@ export async function runPubCli(argv = process.argv.slice(2)) {
       const force = rest.includes('--force');
       const article = await loadMarkdownArticle(markdownPath, { stripLeadingComments: true });
       const slug = getFlagValue(rest, '--slug') || article.slug || suggestSlugFromArticle(article.title, path.basename(markdownPath));
-      const baseUrl = getFlagValue(rest, '--base-url') || 'https://blog.c0ding.cc';
+      const baseUrl = getFlagValue(rest, '--base-url') || process.env.BLOG_CANONICAL_BASE_URL || '';
       const permalinkPattern = getFlagValue(rest, '--permalink') || 'posts/:abbrlink/';
       const res = await exportHexoDraft({
         hexoRepoDir,
@@ -666,7 +666,7 @@ export async function runPubCli(argv = process.argv.slice(2)) {
       if (submitUrl) overrides.submitUrl = submitUrl;
       const article = await loadMarkdownArticle(markdownPath, { overrides, stripLeadingComments: true });
       const policy = await loadPolicyConfig(REPO_POLICIES_DIR, 'copypack');
-      const baseUrl = getFlagValue(rest, '--base-url') || 'https://blog.c0ding.cc';
+      const baseUrl = getFlagValue(rest, '--base-url') || process.env.BLOG_CANONICAL_BASE_URL || '';
       const packs = buildCopyPack(article, { policy, blogCanonicalBaseUrl: baseUrl });
       const onlyPlatform = getFlagValue(rest, '--platform');
       const output = onlyPlatform && packs[onlyPlatform] ? packs[onlyPlatform] : packs;

@@ -273,6 +273,7 @@ test('Phase B-4: Hexo -> Dev.to Canonical 严格探针门禁、最小化 PATCH �
   });
 
   try {
+    await service.updateSettings({ defaults: { hexo: { blogCanonicalBaseUrl: BLOG_BASE } } });
     store.upsertRecord({
       platform: 'devto',
       source_key: 'en:drogon-en.md',
