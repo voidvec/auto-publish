@@ -37,12 +37,15 @@ export async function loadSourcesConfig(explicitPath = null) {
 
 export function inferRecommendedPlatforms(fileName, commentPlatform = '') {
   const lower = `${fileName} ${commentPlatform}`.toLowerCase();
+  const baseName = String(fileName || '').toLowerCase().replace(/\.md$/i, '');
   const picks = [];
   if (lower.includes('掘金') || lower.includes('juejin')) picks.push('juejin');
   if (lower.includes('知乎') || lower.includes('zhihu')) picks.push('zhihu');
   if (lower.includes('csdn')) picks.push('csdn');
   if (lower.includes('公众号') || lower.includes('微信') || lower.includes('wechat')) picks.push('wechat');
-  if (lower.includes('hexo')) picks.push('hexo');
+  if (lower.includes('hexo') || /(?:^|[_.\-\s])blog$/i.test(baseName) || /(?:^|[_.\-\s])blog(?:[_.\-\s]|$)/i.test(lower)) {
+    picks.push('hexo');
+  }
   if (lower.includes('devto') || lower.includes('dev.to') || /_en\.md$/i.test(fileName)) picks.push('devto');
   if (lower.includes('medium')) picks.push('medium');
   if (lower.includes('reddit')) picks.push('reddit');

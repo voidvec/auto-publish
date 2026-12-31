@@ -359,6 +359,29 @@ export function createStudioServer(options = {}) {
           return;
         }
 
+        if (method === 'POST' && url.pathname === '/api/official-adapters/preview') {
+          const body = await readJsonBody(req);
+          const result = await service.previewOfficialAdapter({
+            platform: body.platform || '',
+            payload: body.payload || {},
+          });
+          sendJson(res, 200, { ok: true, result });
+          return;
+        }
+
+        if (method === 'POST' && url.pathname === '/api/records/mark-manual') {
+          const body = await readJsonBody(req);
+          const record = await service.recordManualListing({
+            platform: body.platform || '',
+            sourceKey: body.sourceKey || '',
+            title: body.title || '',
+            url: body.url || '',
+            state: body.state || 'PUBLISHED',
+          });
+          sendJson(res, 200, { ok: true, record });
+          return;
+        }
+
         if (method === 'POST' && url.pathname === '/api/records/register-url') {
           const body = await readJsonBody(req);
           const record = await service.registerManualPlatformUrl({

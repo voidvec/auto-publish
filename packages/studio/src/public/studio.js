@@ -3,18 +3,34 @@ const PLATFORM_LABELS = {
   zhihu: '知乎',
   csdn: 'CSDN',
   wechat: '微信公众号',
-  devto: 'Dev.to',
   hexo: 'Hexo 源站',
+  devto: 'Dev.to',
   medium: 'Medium',
   reddit: 'Reddit',
   hn: 'Hacker News',
+  youtube: 'YouTube',
+  bilibili: 'B站 (Bilibili)',
+  douyin: '抖音 (Douyin)',
+  wechat_channels: '微信视频号',
+  xiaohongshu: '小红书',
+  x_twitter: 'X / Twitter',
+  creem: 'Creem',
+  gumroad: 'Gumroad',
+  leanpub: 'Leanpub',
+  mianbaoduo: '面包多',
+  afdian: '爱发电',
+  xiaobot: '小报童',
 };
 const PLATFORM_SHORT = {
   juejin: '掘', zhihu: '知', csdn: 'C', wechat: '微',
   hexo: 'Hexo', devto: 'Dev', medium: 'Med', reddit: 'Red', hn: 'HN',
+  youtube: 'YT', bilibili: 'B站', douyin: '抖', wechat_channels: '视', xiaohongshu: '红', x_twitter: 'X',
+  creem: 'Creem', gumroad: 'Gum', leanpub: 'Lean', mianbaoduo: '面', afdian: '爱', xiaobot: '报',
 };
 const DOMESTIC_PLATFORMS = ['juejin', 'zhihu', 'csdn', 'wechat'];
 const OVERSEAS_PLATFORMS = ['hexo', 'devto', 'medium', 'reddit', 'hn'];
+const VIDEO_SOCIAL_KIT_IDS = ['bilibili', 'douyin', 'wechat_channels', 'xiaohongshu', 'x_twitter'];
+const PRODUCT_KIT_IDS = ['mianbaoduo', 'afdian', 'xiaobot'];
 const STATE_LABELS = {
   DRAFT: { text: '已存草稿', cls: 'ok' },
   PUBLISHED: { text: '已发布', cls: 'ok' },
@@ -107,7 +123,7 @@ async function api(url, opts = {}) {
 }
 
 function switchTab(name) {
-  for (const t of ['publish', 'listing-kit', 'records', 'logs', 'settings']) {
+  for (const t of ['publish', 'video-social', 'products', 'records', 'logs', 'settings']) {
     document.getElementById(`view-${t}`)?.classList.toggle('hidden', t !== name);
     document.getElementById(`tab-${t}`)?.classList.toggle('active', t === name);
   }
@@ -116,7 +132,8 @@ function switchTab(name) {
   } else if (state.settingsDirty) {
     document.getElementById('sticky-save-bar').classList.remove('hidden');
   }
-  if (name === 'listing-kit') loadListingKitView();
+  if (name === 'video-social') loadHubView('video-social');
+  if (name === 'products') loadHubView('products');
   if (name === 'records') loadRecords();
   if (name === 'logs') loadAuditLogs();
   if (name === 'settings' && !state.settingsDirty) loadSettings();
@@ -959,7 +976,9 @@ async function loadRecords() {
     tbody.innerHTML = '<tr><td colspan="6" class="muted">暂无发版记录。</td></tr>';
     return;
   }
-  tbody.innerHTML = data.records.map((r) => `
+  tbody.innerHTML = data.records.map((r) => {
+    const isManualKey = String(r.source_key || '').startsWith('manual:');
+    return `
     <tr>
       <td class="muted">${esc((r.updated_at || '').replace('T', ' ').slice(0, 19))}</td>
       <td>${esc(r.title || r.source_key)}</td>
@@ -967,7 +986,7 @@ async function loadRecords() {
       <td>${formatStateBadge(r.state)}</td>
       <td class="muted">${esc(r.draft_id || '-')}</td>
       <td class="row">
-        <button class="btn sm" data-action="jump-article" data-source-key="${esc(r.source_key)}">回到工作台</button>
+        ${isManualKey ? '' : `<button class="btn sm" data-action="jump-article" data-source-key="${esc(r.source_key)}">回到工作台</button>`}
         ${renderPlatformLinkBtn(r.article_url || r.draft_url, '查看链接', false)}
         ${r.state === 'PENDING_RECONCILE'
           ? `${r.platform === 'devto' ? `<button class="btn sm primary" data-action="devto-scan" data-source-key="${esc(r.source_key)}">分页对账</button>` : ''}
@@ -978,7 +997,8 @@ async function loadRecords() {
           ? `<button class="btn sm danger" data-action="unbind-rec" data-platform="${esc(r.platform)}" data-source-key="${esc(r.source_key)}">解绑 ID</button>`
           : ''}
       </td>
-    </tr>`).join('');
+    </tr>`;
+  }).join('');
 }
 
 async function doReconcile(platform, sourceKey, resolution) {
@@ -1031,13 +1051,15 @@ async function loadAuditLogs() {
 function renderAuditLogs() {
   const tbody = document.getElementById('logs-tbody');
   const onlyErrors = Boolean(document.getElementById('log-errors-only')?.checked);
-  const logs = state.auditLogsCache.filter((l) => !onlyErrors || l.exit_code !== 0 || l.stage === 'FAILED' || l.stage === 'PENDING_RECONCILE');
+  const logs = state.auditLogsCache.filter(
+    (l) => !onlyErrors || l.exit_code !== 0 || l.stage === 'FAILED' || l.stage === 'PRECHECK_FAILED' || l.stage === 'PENDING_RECONCILE'
+  );
   if (!logs.length) {
     tbody.innerHTML = '<tr><td colspan="6" class="muted">暂无匹配的运行日志。</td></tr>';
     return;
   }
   tbody.innerHTML = logs.map((l) => {
-    const cls = l.exit_code === 0 ? 'ok' : l.exit_code === 5 ? 'warn' : 'err';
+    const cls = l.stage === 'SKIPPED' ? 'warn' : l.exit_code === 0 ? 'ok' : l.exit_code === 5 ? 'warn' : 'err';
     return `
       <tr>
         <td class="muted">${esc((l.ts || l.created_at || '').replace('T', ' ').slice(0, 19))}</td>
@@ -1079,6 +1101,16 @@ async function loadSettings() {
     : '未自动检测到 Chrome，请手动填写路径';
   document.getElementById('set-chrome-profile').value = s.paths.chromeProfileDir || '';
   document.getElementById('set-taxonomy-path').value = s.paths.taxonomyPath || '';
+  const taxHint = document.getElementById('set-taxonomy-hint');
+  if (taxHint) {
+    if (s.paths.taxonomyMigratedFrom) {
+      taxHint.textContent = `已自动从失效旧路径（${s.paths.taxonomyMigratedFrom}）回退到当前仓库路径，建议点击「保存设置」固化。`;
+      taxHint.style.color = '#92400e';
+    } else {
+      taxHint.textContent = '';
+      taxHint.style.color = '';
+    }
+  }
   document.getElementById('set-compiled-dir').value = s.paths.compiledDir || '';
   document.getElementById('set-db-path').textContent = s.paths.dbPath || '';
 
@@ -1334,18 +1366,39 @@ document.addEventListener('click', (ev) => {
   else if (action === 'sync-taxonomy') syncTaxonomyNow();
   else if (action === 'save-settings') withButtonBusy(el, '保存中...', () => saveSettings());
   else if (action === 'discard-settings') discardSettings();
-  else if (action === 'listing-kit-preview') withButtonBusy(el, '生成中...', () => runListingKitPreview());
+  else if (action === 'listing-kit-preview') withButtonBusy(el, '生成中...', () => runScopedListingKitPreview(el.dataset.scope || 'video-social'));
   else if (action === 'copy-listing-guide') {
     const guide = listingKitGuideCache.get(el.dataset.platform || '') || '';
     if (guide) copyText(guide, el);
   }
+  else if (action === 'preview-official-api') withButtonBusy(el, '预检中...', () => runYoutubeOfficialPreview());
+  else if (action === 'preview-product-api') withButtonBusy(el, '预检中...', () => runProductOfficialPreview());
+  else if (action === 'mark-manual-quick') withButtonBusy(el, '登记中...', () => quickMarkManualRecord(el.dataset.platform || '', el.dataset.titleId || ''));
+  else if (action === 'mark-manual-product-api') withButtonBusy(el, '登记中...', () => markCurrentProductApiRecord());
+  else if (action === 'mark-listing-kit-record') withButtonBusy(el, '登记中...', () => markManualRecord({ platform: el.dataset.platform || '', title: el.dataset.title || '', sourceKey: el.dataset.sourceKey || '' }));
+  else if (action === 'submit-manual-record') withButtonBusy(el, '写入中...', () => submitManualRecordForm());
 });
 
 let listingKitPlatformsCache = null;
 const listingKitGuideCache = new Map();
 
-async function loadListingKitView() {
-  const select = document.getElementById('lk-article-select');
+function syncProductApiForm() {
+  const platform = document.getElementById('prod-api-platform')?.value || 'creem';
+  for (const p of ['creem', 'gumroad', 'leanpub']) {
+    document.getElementById(`prod-form-${p}`)?.classList.toggle('hidden', p !== platform);
+  }
+}
+
+async function loadHubView(scope) {
+  const isVideo = scope === 'video-social';
+  const selectId = isVideo ? 'vs-article-select' : 'prod-article-select';
+  const containerId = isVideo ? 'vs-platform-list' : 'prod-platform-list';
+  const allowedIds = isVideo ? VIDEO_SOCIAL_KIT_IDS : PRODUCT_KIT_IDS;
+  const cbClass = isVideo ? 'vs-plat-cb' : 'prod-plat-cb';
+
+  if (!isVideo) syncProductApiForm();
+
+  const select = document.getElementById(selectId);
   if (select) {
     const prev = select.value;
     select.innerHTML =
@@ -1355,18 +1408,19 @@ async function loadListingKitView() {
         .join('');
     if (prev) select.value = prev;
   }
-  const container = document.getElementById('lk-platform-list');
+  const container = document.getElementById(containerId);
   if (!container) return;
   try {
     if (!listingKitPlatformsCache) {
       const res = await api('/api/listing-kit/platforms');
       listingKitPlatformsCache = res.platforms || [];
     }
-    container.innerHTML = listingKitPlatformsCache
+    const subset = listingKitPlatformsCache.filter((p) => allowedIds.includes(p.id));
+    container.innerHTML = subset
       .map(
         (p) =>
           `<label class="pill" style="cursor:pointer;display:inline-flex;align-items:center;gap:4px;">` +
-          `<input type="checkbox" class="lk-plat-cb" value="${esc(p.id)}" checked />` +
+          `<input type="checkbox" class="${cbClass}" value="${esc(p.id)}" checked />` +
           `<span>${esc(p.label)} (${esc(p.region === 'overseas' ? '海外' : '国内')})</span>` +
           `</label>`
       )
@@ -1376,13 +1430,17 @@ async function loadListingKitView() {
   }
 }
 
-async function runListingKitPreview() {
-  const sourceKey = document.getElementById('lk-article-select')?.value || null;
-  const title = document.getElementById('lk-title')?.value?.trim() || '';
-  const summary = document.getElementById('lk-summary')?.value?.trim() || '';
-  const platforms = Array.from(document.querySelectorAll('.lk-plat-cb:checked')).map((el) => el.value);
-  const statusEl = document.getElementById('lk-status-msg');
-  const outEl = document.getElementById('lk-preview-output');
+async function runScopedListingKitPreview(scope) {
+  const isVideo = scope === 'video-social';
+  const sourceKey = document.getElementById(isVideo ? 'vs-article-select' : 'prod-article-select')?.value || null;
+  const title = document.getElementById(isVideo ? 'vs-title' : 'prod-title')?.value?.trim() || '';
+  const summary = document.getElementById(isVideo ? 'vs-summary' : 'prod-summary')?.value?.trim() || '';
+  const filePath = isVideo ? '' : (document.getElementById('prod-file-path')?.value?.trim() || '');
+  const cbSelector = isVideo ? '.vs-plat-cb:checked' : '.prod-plat-cb:checked';
+  const platforms = Array.from(document.querySelectorAll(cbSelector)).map((el) => el.value);
+  const statusEl = document.getElementById(isVideo ? 'vs-status-msg' : 'prod-status-msg');
+  const outEl = document.getElementById(isVideo ? 'vs-preview-output' : 'prod-preview-output');
+
   if (platforms.length === 0) {
     showToast('请至少选择一个目标人工上架平台', 'warn');
     return;
@@ -1392,12 +1450,12 @@ async function runListingKitPreview() {
     const overrides = {};
     if (title) overrides.title = title;
     if (summary) overrides.summary = summary;
+    if (filePath) overrides.files = [filePath];
     const res = await api('/api/listing-kit/preview', {
       method: 'POST',
       body: JSON.stringify({ sourceKey, platforms, overrides }),
     });
     const bundle = res.result || {};
-    listingKitGuideCache.clear();
     for (const k of bundle.kits || []) {
       listingKitGuideCache.set(k.platform, k.guide_md || '');
     }
@@ -1409,7 +1467,10 @@ async function runListingKitPreview() {
             `<div class="subcard">` +
             `<div class="section-title">` +
             `<span>${esc(k.label)} <code>${esc(k.platform)}</code> <span class="pill ok">${esc(k.delivery_mode)}</span></span>` +
+            `<div class="row">` +
             `<button class="btn sm" data-action="copy-listing-guide" data-platform="${esc(k.platform)}">复制上架指南</button>` +
+            `<button class="btn sm primary" data-action="mark-listing-kit-record" data-platform="${esc(k.platform)}" data-title="${esc(title || k.title || k.label)}" data-source-key="${esc(sourceKey || '')}">登记到台账</button>` +
+            `</div>` +
             `</div>` +
             `<div class="muted" style="margin-bottom:6px;">${esc(k.compliance_note || '')}</div>` +
             `<pre style="white-space:pre-wrap;font-size:12px;margin:0;max-height:240px;overflow:auto;">${esc(k.guide_md)}</pre>` +
@@ -1422,6 +1483,109 @@ async function runListingKitPreview() {
     if (statusEl) statusEl.textContent = `拦截/失败：${e.message}`;
     showToast(`生成失败：${e.message}`, 'err');
   }
+}
+
+async function runOfficialApiPreview(platform, payload, outEl) {
+  if (!outEl) return;
+  outEl.classList.remove('hidden');
+  outEl.textContent = '正在执行官方 API 骨架 Dry-Run 预检...';
+  try {
+    const res = await api('/api/official-adapters/preview', {
+      method: 'POST',
+      body: JSON.stringify({ platform, payload }),
+    });
+    outEl.textContent = JSON.stringify(res.result, null, 2);
+    showToast(`${PLATFORM_LABELS[platform] || platform} 官方 API 预检通过（仅 Dry-Run）`, 'ok');
+  } catch (e) {
+    outEl.textContent = `预检拦截：${e.message}`;
+    showToast(`${PLATFORM_LABELS[platform] || platform} 预检拦截：${e.message}`, 'err');
+  }
+}
+
+async function runYoutubeOfficialPreview() {
+  const title = document.getElementById('yt-title')?.value?.trim() || '';
+  const description = document.getElementById('yt-desc')?.value?.trim() || '';
+  const fileBytes = Number(document.getElementById('yt-bytes')?.value || 0);
+  const tags = (document.getElementById('yt-tags')?.value || '').split(/[,，]/).map((s) => s.trim()).filter(Boolean);
+  const outEl = document.getElementById('yt-preview-out');
+  await runOfficialApiPreview('youtube', { title, description, fileBytes, tags }, outEl);
+}
+
+async function runProductOfficialPreview() {
+  const platform = document.getElementById('prod-api-platform')?.value || 'creem';
+  const outEl = document.getElementById('prod-api-preview-out');
+  let payload = {};
+  if (platform === 'creem') {
+    const fileName = document.getElementById('creem-filename')?.value?.trim() || '';
+    const content = document.getElementById('creem-content')?.value?.trim() || '';
+    payload = {
+      product: {
+        name: document.getElementById('creem-name')?.value?.trim() || '',
+        productType: document.getElementById('creem-type')?.value || 'file',
+      },
+      files: fileName ? [{ filename: fileName, content: content || 'dry-run-placeholder' }] : [],
+    };
+  } else if (platform === 'gumroad') {
+    const existingFileIds = (document.getElementById('gr-existing-files')?.value || '')
+      .split(/[,，]/).map((s) => s.trim()).filter(Boolean);
+    payload = {
+      productId: document.getElementById('gr-product-id')?.value?.trim() || '',
+      filename: document.getElementById('gr-filename')?.value?.trim() || '',
+      existingFileIds,
+    };
+  } else if (platform === 'leanpub') {
+    payload = {
+      slug: document.getElementById('lp-slug')?.value?.trim() || '',
+      action: document.getElementById('lp-action')?.value || 'preview',
+      hasPaidAuthorPlan: Boolean(document.getElementById('lp-paid-plan')?.checked),
+    };
+  }
+  await runOfficialApiPreview(platform, payload, outEl);
+}
+
+async function markManualRecord({ platform, sourceKey = '', title = '', url = '', state: recState = 'PUBLISHED' }) {
+  if (!platform) return showToast('缺少平台标识', 'warn');
+  const finalTitle = String(title || '').trim() || `${PLATFORM_LABELS[platform] || platform} 手动发版`;
+  try {
+    await api('/api/records/mark-manual', {
+      method: 'POST',
+      body: JSON.stringify({ platform, sourceKey: sourceKey || undefined, title: finalTitle, url: url || undefined, state: recState }),
+    });
+    showToast(`已登记到发版台账：${PLATFORM_LABELS[platform] || platform}`, 'ok');
+    if (!document.getElementById('view-records')?.classList.contains('hidden')) {
+      await loadRecords();
+    }
+  } catch (e) {
+    showToast(`登记台账失败：${e.message}`, 'err');
+  }
+}
+
+async function quickMarkManualRecord(platform, titleInputId) {
+  const title = document.getElementById(titleInputId)?.value?.trim() || '';
+  await markManualRecord({ platform, title });
+}
+
+async function markCurrentProductApiRecord() {
+  const platform = document.getElementById('prod-api-platform')?.value || 'creem';
+  let title = '';
+  if (platform === 'creem') title = document.getElementById('creem-name')?.value?.trim() || '';
+  else if (platform === 'gumroad') title = document.getElementById('gr-filename')?.value?.trim() || document.getElementById('gr-product-id')?.value?.trim() || '';
+  else if (platform === 'leanpub') title = document.getElementById('lp-slug')?.value?.trim() || '';
+  await markManualRecord({ platform, title });
+}
+
+async function submitManualRecordForm() {
+  const platform = document.getElementById('mr-platform')?.value || '';
+  const recState = document.getElementById('mr-state')?.value || 'PUBLISHED';
+  const title = document.getElementById('mr-title')?.value?.trim() || '';
+  const url = document.getElementById('mr-url')?.value?.trim() || '';
+  if (!title) return showToast('请先填写标题 / 产物名', 'warn');
+  await markManualRecord({ platform, title, url, state: recState });
+  const titleEl = document.getElementById('mr-title');
+  const urlEl = document.getElementById('mr-url');
+  if (titleEl) titleEl.value = '';
+  if (urlEl) urlEl.value = '';
+  await loadRecords();
 }
 
 document.addEventListener('keydown', (ev) => {

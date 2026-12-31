@@ -355,6 +355,13 @@ export class WechatDraftAdapter {
     }
 
     const mediaId = parseWechatMediaId(combinedOut);
+    if ((method === 'api' || method === 'remote-api') && !mediaId) {
+      const snippet = redactSecrets(combinedOut).trim().slice(0, 260);
+      throw new ReconcileRequiredError(
+        `微信公众号草稿推送进程虽返回退出码 0，但未解析到草稿 media_id（可能草稿箱已存在同名草稿被静默跳过，或接口未返回结果）。请检查草稿箱或更换标题后重试。${snippet ? `\n输出摘要：${snippet}` : ''}`,
+        { code: 'WECHAT_MISSING_MEDIA_ID' }
+      );
+    }
     return {
       ok: true,
       platform: 'wechat',

@@ -3,19 +3,20 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>presskit-publish Studio · 多平台草稿发布台</title>
+  <title>PressKit Publish Studio · 全形态发布与上架中心</title>
   <link rel="stylesheet" href="/assets/studio.css" />
 </head>
 <body>
   <header>
     <div class="brand">
-      <span>presskit-publish Studio</span>
-      <span class="badge-readonly">只读原稿 · 仅推草稿箱</span>
+      <span>PressKit Publish</span>
+      <span class="badge-readonly">只读原稿 · 草稿/私密优先 · 人工终审</span>
     </div>
     <div class="tabs">
-      <button class="tab-btn active" id="tab-publish" data-action="switch-tab" data-tab="publish">发布工作台</button>
-      <button class="tab-btn" id="tab-listing-kit" data-action="switch-tab" data-tab="listing-kit">上架包</button>
-      <button class="tab-btn" id="tab-records" data-action="switch-tab" data-tab="records">发版记录</button>
+      <button class="tab-btn active" id="tab-publish" data-action="switch-tab" data-tab="publish">文章分发</button>
+      <button class="tab-btn" id="tab-video-social" data-action="switch-tab" data-tab="video-social">视频与社媒</button>
+      <button class="tab-btn" id="tab-products" data-action="switch-tab" data-tab="products">电子书与商品</button>
+      <button class="tab-btn" id="tab-records" data-action="switch-tab" data-tab="records">发版台账</button>
       <button class="tab-btn" id="tab-logs" data-action="switch-tab" data-tab="logs">运行日志</button>
       <button class="tab-btn" id="tab-settings" data-action="switch-tab" data-tab="settings">设置</button>
     </div>
@@ -24,7 +25,7 @@
   <div id="toast-wrap" class="toast-wrap" role="status" aria-live="polite"></div>
 
   <div class="container">
-    <!-- 1. 发布工作台 -->
+    <!-- 1. 文章分发工作台 -->
     <section id="view-publish" class="workspace">
       <div class="card sidebar-card">
         <div class="section-title">
@@ -44,71 +45,235 @@
       </div>
     </section>
 
-    <!-- 1.5 无脑上架包（Listing Kit 只读预览/生成） -->
-    <section id="view-listing-kit" class="card hidden">
-      <div class="section-title">
-        <span>无脑上架包（Listing Kit · 只读预览 · 零外网出站）</span>
-        <span class="pill ok">仅人工上架 · 默认 Dry-Run</span>
+    <!-- 2. 视频与社媒中心 -->
+    <section id="view-video-social" class="stack hidden">
+      <div class="card hub-banner hub-video">
+        <div class="section-title" style="margin-bottom:4px;">
+          <span>视频与社媒发布中心</span>
+          <span class="pill info">YouTube 强制 Private · 小红书/X 仅人工</span>
+        </div>
+        <div class="muted">
+          左侧提供 YouTube Data API v3 协议干跑校验（强制 <code>privacyStatus=private</code> 与 <code>hasPaidProductPlacement=false</code>，绝不触发真实外网发布）；右侧生成 B站 / 抖音 / 视频号 / 小红书（防导流）/ X 离线无脑上架包，并可一键归档至统一发版台账。
+        </div>
       </div>
-      <div class="muted" style="margin-bottom:12px;">
-        覆盖国内（面包多、爱发电、小报童、B站、抖音、视频号、小红书仅人工）与海外（X 仅人工）。小红书与 X 严格禁止自动发文；生成结果绝不修改本地原稿。
-      </div>
-      <div class="stack" style="gap:10px;margin-bottom:12px;">
-        <div class="override-grid" style="margin-top:0;">
-          <div class="field">
-            <label>从已扫描文章导入（可选，只读）</label>
-            <select id="lk-article-select">
-              <option value="">不绑定文章（手动填写下方标题与摘要）</option>
-            </select>
+
+      <div class="hub-grid">
+        <div class="card stack">
+          <div class="section-title">
+            <span>YouTube Data API v3（Dry-Run 协议预览）</span>
+            <span class="pill ok">强制 Private</span>
           </div>
-          <div class="field">
-            <label>标题（留空则读取选中文章标题）</label>
-            <input id="lk-title" placeholder="例如：现代 C++ 后端实战手册" />
+          <div class="field"><label>视频标题 *</label><input id="yt-title" placeholder="例如：Drogon C++20 Architecture Deep Dive" /></div>
+          <div class="field"><label>视频简介</label><textarea id="yt-desc" rows="2" placeholder="输入英文或双语视频简介"></textarea></div>
+          <div class="override-grid" style="margin-top:0;">
+            <div class="field"><label>视频文件大小（字节，整数）</label><input id="yt-bytes" type="number" value="10485760" min="0" /></div>
+            <div class="field"><label>标签（逗号分隔）</label><input id="yt-tags" placeholder="cpp,backend,drogon" /></div>
           </div>
+          <div class="row">
+            <button class="btn primary" data-action="preview-official-api" data-platform="youtube">生成 Private 协议预览</button>
+            <button class="btn sm" data-action="mark-manual-quick" data-platform="youtube" data-title-id="yt-title">记入发版台账</button>
+          </div>
+          <pre id="yt-preview-out" class="code-preview muted">点击上方按钮生成脱敏 YouTube Resumable Upload 协议请求...</pre>
         </div>
-        <div class="field">
-          <label>简介 / 摘要（小红书会自动拦截外链、微信号与私信导流词）</label>
-          <textarea id="lk-summary" rows="2" placeholder="输入简明介绍，不含外链或站外导流话术"></textarea>
-        </div>
-        <div class="field">
-          <label>目标人工上架平台</label>
-          <div id="lk-platform-list" class="row" style="flex-wrap:wrap;gap:8px;"></div>
-        </div>
-        <div class="row">
-          <button class="btn primary" id="btn-lk-preview" data-action="listing-kit-preview">生成只读上架包预览</button>
-          <span id="lk-status-msg" class="muted"></span>
+
+        <div class="card stack">
+          <div class="section-title">
+            <span>国内视频 &amp; 社媒无脑上架包（零外网出站）</span>
+            <span class="pill ok">仅人工上架</span>
+          </div>
+          <div class="override-grid" style="margin-top:0;">
+            <div class="field">
+              <label>从已扫描文章导入（可选）</label>
+              <select id="vs-article-select"><option value="">手动填写下方标题与摘要</option></select>
+            </div>
+            <div class="field"><label>作品标题</label><input id="vs-title" placeholder="留空则读取选中文章标题" /></div>
+          </div>
+          <div class="field"><label>简介 / 口播摘要（小红书自动拦截外链、裸域名、微信号与私信导流）</label><textarea id="vs-summary" rows="2" placeholder="输入简明介绍，不含违规站外导流词"></textarea></div>
+          <div class="field">
+            <label>目标人工上架平台</label>
+            <div id="vs-platform-list" class="row" style="flex-wrap:wrap;gap:8px;"></div>
+          </div>
+          <div class="row">
+            <button class="btn primary" data-action="listing-kit-preview" data-scope="video-social">生成只读上架包</button>
+            <span id="vs-status-msg" class="muted"></span>
+          </div>
+          <div id="vs-preview-output" class="stack" style="gap:10px;"></div>
         </div>
       </div>
-      <div id="lk-preview-output" class="stack" style="gap:12px;"></div>
     </section>
 
-    <!-- 2. 发版记录 -->
+    <!-- 3. 电子书与商品中心 -->
+    <section id="view-products" class="stack hidden">
+      <div class="card hub-banner hub-product">
+        <div class="section-title" style="margin-bottom:4px;">
+          <span>电子书与数字商品上架中心</span>
+          <span class="pill ok">默认草稿 · SHA-256 与防覆写校验</span>
+        </div>
+        <div class="muted">
+          左侧覆盖海外官方 API 协议骨架（Creem / Gumroad / Leanpub，严格默认 <code>--dry-run</code>）；右侧覆盖国内离线数字商品与专栏无脑上架包（面包多 / 爱发电 / 小报童），支持一键复制与归档至统一发版台账。
+        </div>
+      </div>
+
+      <div class="hub-grid">
+        <div class="card stack">
+          <div class="section-title">
+            <span>海外官方 API 协议预览（Creem / Gumroad / Leanpub）</span>
+            <select id="prod-api-platform" class="btn sm" onchange="syncProductApiForm()">
+              <option value="creem">Creem (/v1/products + /v1/files)</option>
+              <option value="gumroad">Gumroad (API v2 + 4步 S3)</option>
+              <option value="leanpub">Leanpub (3/min 限流 + 付费作者)</option>
+            </select>
+          </div>
+
+          <div id="prod-form-creem" class="stack" style="gap:10px;">
+            <div class="field"><label>商品名称 *</label><input id="creem-name" placeholder="例如：Modern C++20 Backend Handbook" /></div>
+            <div class="override-grid" style="margin-top:0;">
+              <div class="field"><label>商品类型（禁止 manual_service）</label><input id="creem-type" value="digital_download" /></div>
+              <div class="field"><label>交付文件名</label><input id="creem-filename" value="handbook.zip" /></div>
+            </div>
+            <div class="field"><label>校验内容 / 摘要（自动计算 64 位 SHA-256）</label><input id="creem-content" value="presskit-digital-artifact" /></div>
+          </div>
+
+          <div id="prod-form-gumroad" class="stack hidden" style="gap:10px;">
+            <div class="override-grid" style="margin-top:0;">
+              <div class="field"><label>Gumroad Product ID *</label><input id="gr-product-id" placeholder="例如：prod_demo_01" /></div>
+              <div class="field"><label>新上传文件名 *</label><input id="gr-filename" value="book-v2.zip" /></div>
+            </div>
+            <div class="field"><label>已有文件 ID 列表（逗号分隔，防 PUT 全量覆盖丢失旧附件）*</label><input id="gr-existing-files" placeholder="例如：file_old_1,file_old_2" /></div>
+          </div>
+
+          <div id="prod-form-leanpub" class="stack hidden" style="gap:10px;">
+            <div class="override-grid" style="margin-top:0;">
+              <div class="field"><label>Leanpub Book Slug *</label><input id="lp-slug" placeholder="例如：modern-cpp-guide" /></div>
+              <div class="field">
+                <label>动作（默认仅预览构建）</label>
+                <select id="lp-action">
+                  <option value="preview">preview（安全预览构建）</option>
+                  <option value="publish">publish（需显式确认）</option>
+                </select>
+              </div>
+            </div>
+            <label class="row muted" style="cursor:pointer;">
+              <input type="checkbox" id="lp-paid-plan" checked />
+              <span>已确认账号具备 Leanpub 付费作者计划（Standard/Pro，限流 3 次/分钟）</span>
+            </label>
+          </div>
+
+          <div class="row">
+            <button class="btn primary" data-action="preview-product-api">生成 Dry-Run 协议预览</button>
+            <button class="btn sm" data-action="mark-manual-product-api">记入发版台账</button>
+          </div>
+          <pre id="prod-api-preview-out" class="code-preview muted">选择平台并点击上方按钮校验协议请求与合规红线...</pre>
+        </div>
+
+        <div class="card stack">
+          <div class="section-title">
+            <span>国内商品与专栏无脑上架包（零外网出站）</span>
+            <span class="pill ok">面包多 · 爱发电 · 小报童</span>
+          </div>
+          <div class="override-grid" style="margin-top:0;">
+            <div class="field">
+              <label>从已扫描文章导入（可选）</label>
+              <select id="prod-article-select"><option value="">手动填写下方商品信息</option></select>
+            </div>
+            <div class="field"><label>商品 / 专栏标题</label><input id="prod-title" placeholder="例如：现代 C++ 后端实战手册（离线包）" /></div>
+          </div>
+          <div class="field"><label>商品简介</label><textarea id="prod-summary" rows="2" placeholder="描述交付物清单、适用人群与版本基线"></textarea></div>
+          <div class="field"><label>附件相对路径（可选，如 dist/book.zip）</label><input id="prod-file-path" placeholder="dist/handbook.zip" /></div>
+          <div class="field">
+            <label>目标人工上架平台</label>
+            <div id="prod-platform-list" class="row" style="flex-wrap:wrap;gap:8px;"></div>
+          </div>
+          <div class="row">
+            <button class="btn primary" data-action="listing-kit-preview" data-scope="products">生成只读上架包</button>
+            <span id="prod-status-msg" class="muted"></span>
+          </div>
+          <div id="prod-preview-output" class="stack" style="gap:10px;"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4. 发版台账 -->
     <section id="view-records" class="card hidden">
       <div class="section-title">
-        <span>发版记录（统一 SQLite 台账）</span>
+        <span>全形态发版台账（统一 SQLite）</span>
         <div class="row">
           <select id="record-platform-filter" class="btn sm" onchange="loadRecords()">
             <option value="">全部平台</option>
-            <option value="juejin">稀土掘金</option>
-            <option value="zhihu">知乎</option>
-            <option value="csdn">CSDN</option>
-            <option value="wechat">微信公众号</option>
-            <option value="hexo">Hexo 源站</option>
-            <option value="devto">Dev.to</option>
-            <option value="medium">Medium</option>
-            <option value="reddit">Reddit</option>
-            <option value="hn">Hacker News</option>
+            <optgroup label="文章分发">
+              <option value="juejin">稀土掘金</option>
+              <option value="zhihu">知乎</option>
+              <option value="csdn">CSDN</option>
+              <option value="wechat">微信公众号</option>
+              <option value="hexo">Hexo 源站</option>
+              <option value="devto">Dev.to</option>
+              <option value="medium">Medium</option>
+              <option value="reddit">Reddit</option>
+              <option value="hn">Hacker News</option>
+            </optgroup>
+            <optgroup label="视频与社媒">
+              <option value="youtube">YouTube</option>
+              <option value="bilibili">B站</option>
+              <option value="douyin">抖音</option>
+              <option value="wechat_channels">视频号</option>
+              <option value="xiaohongshu">小红书</option>
+              <option value="x_twitter">X</option>
+            </optgroup>
+            <optgroup label="电子书与商品">
+              <option value="creem">Creem</option>
+              <option value="gumroad">Gumroad</option>
+              <option value="leanpub">Leanpub</option>
+              <option value="mianbaoduo">面包多</option>
+              <option value="afdian">爱发电</option>
+              <option value="xiaobot">小报童</option>
+            </optgroup>
           </select>
           <button class="btn sm" data-action="refresh-records">刷新</button>
         </div>
       </div>
+
+      <details class="subcard" style="margin-bottom:12px;">
+        <summary style="cursor:pointer;font-weight:600;">+ 手动登记人工上架 / 外部平台记录</summary>
+        <div class="override-grid" style="margin-top:10px;">
+          <div class="field">
+            <label>平台</label>
+            <select id="mr-platform">
+              <option value="mianbaoduo">面包多</option>
+              <option value="afdian">爱发电</option>
+              <option value="xiaobot">小报童</option>
+              <option value="bilibili">B站</option>
+              <option value="douyin">抖音</option>
+              <option value="wechat_channels">视频号</option>
+              <option value="xiaohongshu">小红书</option>
+              <option value="x_twitter">X</option>
+              <option value="youtube">YouTube</option>
+              <option value="creem">Creem</option>
+              <option value="gumroad">Gumroad</option>
+              <option value="leanpub">Leanpub</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>状态</label>
+            <select id="mr-state">
+              <option value="PUBLISHED">已上架 / 已发布</option>
+              <option value="DRAFT">已存草稿</option>
+            </select>
+          </div>
+          <div class="field"><label>作品标题 *</label><input id="mr-title" placeholder="输入文章/视频/商品标题" /></div>
+          <div class="field"><label>直达链接（可选，https://...）</label><input id="mr-url" placeholder="上架或草稿页链接" /></div>
+        </div>
+        <div class="row" style="margin-top:10px;">
+          <button class="btn sm primary" data-action="submit-manual-record">写入发版台账</button>
+        </div>
+      </details>
+
       <div class="table-wrap">
         <table>
           <thead>
             <tr>
               <th style="width:155px;">更新时间</th>
-              <th>文章标题</th>
-              <th style="width:100px;">平台</th>
+              <th>作品标题</th>
+              <th style="width:110px;">平台</th>
               <th style="width:105px;">状态</th>
               <th style="width:130px;">远端 ID</th>
               <th style="width:220px;">操作</th>
@@ -119,26 +284,44 @@
       </div>
     </section>
 
-    <!-- 3. 运行日志 -->
+    <!-- 5. 运行日志 -->
     <section id="view-logs" class="card hidden">
       <div class="section-title">
-        <span>运行与排查日志（已自动脱敏）</span>
+        <span>运行与预检排查日志（已自动脱敏）</span>
         <div class="row">
           <label class="row muted" style="cursor:pointer;">
             <input type="checkbox" id="log-errors-only" onchange="renderAuditLogs()" />
-            <span>只看错误 / 待核验</span>
+            <span>只看错误 / 预检拦截 / 待核验</span>
           </label>
           <select id="log-platform-filter" class="btn sm" onchange="loadAuditLogs()">
             <option value="">全部平台</option>
-            <option value="juejin">稀土掘金</option>
-            <option value="zhihu">知乎</option>
-            <option value="csdn">CSDN</option>
-            <option value="wechat">微信公众号</option>
-            <option value="hexo">Hexo 源站</option>
-            <option value="devto">Dev.to</option>
-            <option value="medium">Medium</option>
-            <option value="reddit">Reddit</option>
-            <option value="hn">Hacker News</option>
+            <optgroup label="文章分发">
+              <option value="juejin">稀土掘金</option>
+              <option value="zhihu">知乎</option>
+              <option value="csdn">CSDN</option>
+              <option value="wechat">微信公众号</option>
+              <option value="hexo">Hexo 源站</option>
+              <option value="devto">Dev.to</option>
+              <option value="medium">Medium</option>
+              <option value="reddit">Reddit</option>
+              <option value="hn">Hacker News</option>
+            </optgroup>
+            <optgroup label="视频与社媒">
+              <option value="youtube">YouTube</option>
+              <option value="bilibili">B站</option>
+              <option value="douyin">抖音</option>
+              <option value="wechat_channels">视频号</option>
+              <option value="xiaohongshu">小红书</option>
+              <option value="x_twitter">X</option>
+            </optgroup>
+            <optgroup label="电子书与商品">
+              <option value="creem">Creem</option>
+              <option value="gumroad">Gumroad</option>
+              <option value="leanpub">Leanpub</option>
+              <option value="mianbaoduo">面包多</option>
+              <option value="afdian">爱发电</option>
+              <option value="xiaobot">小报童</option>
+            </optgroup>
           </select>
           <button class="btn sm" data-action="refresh-logs">刷新</button>
         </div>
@@ -148,8 +331,8 @@
           <thead>
             <tr>
               <th style="width:155px;">时间</th>
-              <th style="width:90px;">平台</th>
-              <th style="width:130px;">阶段</th>
+              <th style="width:105px;">平台</th>
+              <th style="width:140px;">阶段</th>
               <th style="width:70px;">状态码</th>
               <th style="width:75px;">耗时</th>
               <th>脱敏详情</th>
@@ -160,7 +343,7 @@
       </div>
     </section>
 
-    <!-- 4. 设置 -->
+    <!-- 6. 设置 -->
     <section id="view-settings" class="stack hidden">
       <div class="card">
         <div class="section-title">

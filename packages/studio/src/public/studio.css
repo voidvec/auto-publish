@@ -385,8 +385,40 @@ th { color: var(--muted); font-weight: 600; font-size: 12px; background: var(--s
 .toast.ok { background: #f0fdf4; border-color: #86efac; color: #166534; }
 .toast.err { background: #fef2f2; border-color: #fecaca; color: #991b1b; }
 .toast.warn { background: #fffbeb; border-color: #fde68a; color: #92400e; }
+.hub-banner {
+  margin-bottom: 14px;
+  border-top: 3px solid var(--primary);
+}
+.hub-banner.hub-video {
+  border-top-color: #7c3aed;
+}
+.hub-banner.hub-product {
+  border-top-color: #0d9488;
+}
+.hub-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+  align-items: start;
+}
+.code-preview {
+  margin: 12px 0 0;
+  padding: 12px;
+  border-radius: 8px;
+  background: #0f172a;
+  color: #e2e8f0;
+  font-family: Consolas, 'SFMono-Regular', Menlo, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 320px;
+  overflow: auto;
+  border: 1px solid #1e293b;
+}
 @media (max-width: 960px) {
   .workspace { grid-template-columns: 1fr; }
+  .hub-grid { grid-template-columns: 1fr; }
   .sidebar-card { position: static; }
   .override-grid { grid-template-columns: 1fr; }
 }
