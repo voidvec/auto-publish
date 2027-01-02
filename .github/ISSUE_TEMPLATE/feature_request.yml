@@ -1,0 +1,30 @@
+name: Feature Request
+description: Propose an enhancement to this repository
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem / Motivation
+      description: What problem does this solve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: What should happen? Keep it concrete.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives Considered
+  - type: checkboxes
+    id: scope
+    attributes:
+      label: Scope Check
+      description: PressKit keeps strict per-repo boundaries (see README non-goals).
+      options:
+        - label: This request fits this repository's responsibility
+          required: true
