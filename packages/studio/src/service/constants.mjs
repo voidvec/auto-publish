@@ -68,6 +68,14 @@ export const DEFAULT_PLATFORM_DEFAULTS = Object.freeze({
     permalinkPattern: 'posts/:abbrlink/',
     disableNunjucksDefault: true,
   },
+  creator: {
+    defaultAuthor: '',
+    defaultAiDisclosure: 'none',
+  },
+  commerce: {
+    defaultCurrency: 'USD',
+    defaultBillingType: 'onetime',
+  },
 });
 
 export function defaultChromeProfileDir() {

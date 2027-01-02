@@ -343,165 +343,243 @@
       </div>
     </section>
 
-    <!-- 6. 设置 -->
-    <section id="view-settings" class="stack hidden">
-      <div class="card">
-        <div class="section-title">
-          <span>1. 文章源目录（只读扫描，不改原稿）</span>
-          <button class="btn sm" data-action="add-source">+ 添加目录</button>
-        </div>
-        <div class="muted" style="margin-bottom:10px;">填好显示名称和本地目录路径即可，目录 ID 由系统自动维护并去重。</div>
-        <div id="settings-sources-list"></div>
-      </div>
+    <!-- 6. 设置（4 分区 + 21 平台列表与右侧配置抽屉） -->
+    <section id="view-settings" class="hidden">
+      <div class="settings-shell">
+        <aside class="settings-nav card">
+          <div class="settings-nav-title">发布中心设置</div>
+          <button class="settings-nav-item active" id="snav-channels" data-action="switch-settings-sec" data-sec="channels">
+            <span>通道与平台</span>
+            <span id="settings-nav-badge-channels" class="pill" style="font-size:11px;padding:1px 6px;">21</span>
+          </button>
+          <button class="settings-nav-item" id="snav-creator" data-action="switch-settings-sec" data-sec="creator">
+            <span>创作者与全局默认</span>
+          </button>
+          <button class="settings-nav-item" id="snav-sources" data-action="switch-settings-sec" data-sec="sources">
+            <span>内容源目录</span>
+            <span id="settings-nav-badge-sources" class="pill" style="font-size:11px;padding:1px 6px;">0</span>
+          </button>
+          <button class="settings-nav-item" id="snav-system" data-action="switch-settings-sec" data-sec="system">
+            <span>运行环境与诊断</span>
+            <span id="settings-nav-badge-system" class="pill warn hidden" style="font-size:11px;padding:1px 6px;">!</span>
+          </button>
+        </aside>
 
-      <div class="settings-grid">
-        <div class="card">
-          <div class="section-title">
-            <span>稀土掘金</span>
-            <span id="cred-badge-juejin" class="pill">检测中</span>
-          </div>
-          <div class="stack" style="gap:10px;">
-            <div class="field"><label>默认分类</label><input id="set-jj-cat" placeholder="后端" oninput="markSettingsDirty()" /></div>
-            <div class="field"><label>默认标签（逗号分隔，最多 3 个）</label><input id="set-jj-tags" placeholder="C++,人工智能,后端" oninput="markSettingsDirty()" /></div>
-            <div class="field">
-              <label>分类/标签白名单缓存</label>
-              <div class="row">
-                <input id="set-taxonomy-path" style="flex:1;" oninput="markSettingsDirty()" />
-                <button id="btn-sync-taxonomy" class="btn sm" data-action="sync-taxonomy">立即刷新白名单</button>
+        <div class="settings-main">
+          <!-- 分区 1：21 平台通道总览 -->
+          <div id="settings-sec-channels" class="card">
+            <div class="section-title" style="margin-bottom:6px;">
+              <span>通道与平台管理（21 个全形态渠道）</span>
+              <span id="channels-health-summary" class="muted">检测中...</span>
+            </div>
+            <div class="muted" style="margin-bottom:12px;">
+              点击任意平台的「配置 ›」在右侧滑出抽屉中查看 `.env` 凭据体检与该平台专属默认值；密钥严格只读，绝不落盘数据库。
+            </div>
+            <div class="channel-toolbar">
+              <input id="channel-search" class="search-input" style="max-width:260px;margin-bottom:0;" placeholder="搜索平台名或环境变量（如 CREEM）..." oninput="renderChannelsList()" />
+              <div class="chips" id="channel-group-chips" style="margin-bottom:0;">
+                <button class="chip active" data-action="filter-channel-group" data-group="all">全部 (21)</button>
+                <button class="chip" data-action="filter-channel-group" data-group="article">文章 (9)</button>
+                <button class="chip" data-action="filter-channel-group" data-group="video">视频与社媒 (6)</button>
+                <button class="chip" data-action="filter-channel-group" data-group="product">电子书与商品 (6)</button>
               </div>
-              <div id="set-taxonomy-hint" class="muted" style="margin-top:4px;"></div>
-            </div>
-          </div>
-        </div>
-
-        <div class="card">
-          <div class="section-title">
-            <span>微信公众号（baoyu-post-to-wechat）</span>
-            <span id="cred-badge-wechat" class="pill">本地脚本</span>
-          </div>
-          <div class="stack" style="gap:10px;">
-            <div class="override-grid" style="margin-top:0;">
-              <div class="field">
-                <label>推送模式</label>
-                <select id="set-wx-method" onchange="markSettingsDirty()">
-                  <option value="api">api（官方草稿箱 API，推荐）</option>
-                  <option value="remote-api">remote-api（SSH 白名单代理）</option>
-                  <option value="browser">browser（Chrome 自动化）</option>
-                </select>
-              </div>
-              <div class="field">
-                <label>默认排版主题</label>
-                <select id="set-wx-theme" onchange="markSettingsDirty()">
-                  <option value="default">default</option>
-                  <option value="grace">grace</option>
-                  <option value="simple">simple</option>
-                  <option value="modern">modern</option>
-                </select>
-              </div>
-            </div>
-            <div class="field"><label>技能目录（留空自动搜索 ~/.claude/skills 等）</label><input id="set-wx-skill-dir" placeholder="留空自动检测" oninput="markSettingsDirty()" /></div>
-            <div class="field"><label>外部命令名（演练占位）</label><input id="set-wx-cmd" oninput="markSettingsDirty()" /></div>
-          </div>
-        </div>
-
-        <div class="card">
-          <div class="section-title">
-            <span>知乎 &amp; CSDN（文章同步助手）</span>
-            <span id="cred-badge-wechatsync" class="pill">检测中</span>
-          </div>
-          <div class="stack" style="gap:10px;">
-            <div class="field"><label>知乎两跳外链白名单（逗号分隔）</label><input id="set-zh-allowlist" oninput="markSettingsDirty()" /></div>
-            <div class="override-grid" style="margin-top:0;">
-              <div class="field">
-                <label>知乎默认 AI 声明</label>
-                <select id="set-zh-ai" onchange="markSettingsDirty()">
-                  <option value="none">无声明 (none)</option>
-                  <option value="assisted">AI 辅助创作 (assisted)</option>
-                  <option value="generated">AI 生成 (generated)</option>
-                </select>
-              </div>
-              <div class="field"><label>CSDN 默认专栏名</label><input id="set-csdn-col" placeholder="现代 C++20 / Drogon 后端实战" oninput="markSettingsDirty()" /></div>
-            </div>
-            <div class="row">
-              <label class="row muted" style="cursor:pointer;"><input type="checkbox" id="set-csdn-strip" onchange="markSettingsDirty()" /> CSDN 剥离顶部 <code>&lt;!-- --&gt;</code> 注释</label>
-              <label class="row muted" style="cursor:pointer;"><input type="checkbox" id="set-csdn-toc" onchange="markSettingsDirty()" /> CSDN 文首插入 <code>@[toc]</code></label>
-            </div>
-          </div>
-        </div>
-
-        <div class="card">
-          <div class="section-title">
-            <span>海外：Hexo 源站 &amp; Dev.to</span>
-            <span id="cred-badge-devto" class="pill">检测中</span>
-          </div>
-          <div class="stack" style="gap:10px;">
-            <div class="field"><label>Hexo 博客仓库目录（仅写 source/_drafts，绝不自动 git push）</label><input id="set-hexo-repo" placeholder="本地 Hexo 仓库路径" oninput="markSettingsDirty()" /></div>
-            <div class="override-grid" style="margin-top:0;">
-              <div class="field"><label>Hexo 自有博客域名（Canonical）</label><input id="set-hexo-base-url" placeholder="自有博客根域名" oninput="markSettingsDirty()" /></div>
-              <div class="field"><label>Hexo Permalink 模板</label><input id="set-hexo-permalink" placeholder="posts/:abbrlink/" oninput="markSettingsDirty()" /></div>
-            </div>
-            <div class="override-grid" style="margin-top:0;">
-              <div class="field"><label>Dev.to 默认系列名 (Series)</label><input id="set-devto-series" placeholder="Modern C++20 Backend" oninput="markSettingsDirty()" /></div>
-              <div class="field"><label>Dev.to 默认标签（最多4个）</label><input id="set-devto-tags" placeholder="cpp,backend,opensource" oninput="markSettingsDirty()" /></div>
-            </div>
-            <div class="field">
-              <label>Dev.to 默认 AI 披露级别</label>
-              <select id="set-devto-ai" onchange="markSettingsDirty()">
-                <option value="">不传（留空）</option>
-                <option value="no_ai">no_ai（纯人工）</option>
-                <option value="some_ai">some_ai（AI 辅助）</option>
-                <option value="fully_autonomous">fully_autonomous（全自动生成）</option>
-              </select>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <div class="card">
-        <details>
-          <summary style="cursor:pointer;font-weight:700;">高级设置（隔离 Chrome 浏览器 / 缓存路径 / 超时预算）</summary>
-          <div style="margin-top:12px;" class="stack">
-            <div class="subcard">
-              <label class="row" style="cursor:pointer;font-weight:600;">
-                <input type="checkbox" id="set-use-isolated-chrome" onchange="onToggleIsolatedChrome();markSettingsDirty()" />
-                <span>使用独立隔离 Chrome 浏览器（关闭则全部走当前日常浏览器）</span>
+              <label class="row muted" style="cursor:pointer;margin-left:auto;">
+                <input type="checkbox" id="channel-needs-setup" onchange="renderChannelsList()" />
+                <span>仅看待配置 / 有提醒</span>
               </label>
-              <div class="muted" style="margin-top:4px;">文章同步助手监听本机 9527 端口，请确保只在一个浏览器里开启「同步桥接」。</div>
-              <div id="isolated-chrome-fields" class="override-grid hidden" style="margin-top:10px;">
+            </div>
+            <div class="table-wrap" style="margin-top:12px;">
+              <table>
+                <thead>
+                  <tr>
+                    <th style="width:170px;">平台</th>
+                    <th style="width:120px;">接入方式</th>
+                    <th style="width:140px;">状态</th>
+                    <th>当前默认配置摘要</th>
+                    <th style="width:92px;">操作</th>
+                  </tr>
+                </thead>
+                <tbody id="channels-tbody">
+                  <tr><td colspan="5" class="muted">加载通道列表中...</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- 分区 2：创作者档案与全局默认 -->
+          <div id="settings-sec-creator" class="card hidden" style="max-width:720px;">
+            <div class="section-title">
+              <span>创作者档案与全局默认</span>
+              <span class="pill info">一次配置 · 跨平台兜底</span>
+            </div>
+            <div class="muted" style="margin-bottom:14px;">
+              以下默认值仅作为最低优先级兜底（原稿 Frontmatter / 单次覆写 &gt; 单平台设置 &gt; 此处全局默认），不会覆盖已有文章元数据。
+            </div>
+            <div class="stack" style="gap:14px;">
+              <div class="subcard">
+                <div style="font-weight:700;margin-bottom:10px;">创作者身份</div>
+                <div class="override-grid" style="margin-top:0;">
+                  <div class="field">
+                    <label>默认作者署名</label>
+                    <input id="set-creator-author" placeholder="如：你的笔名或品牌名（用于公众号 / 上架包兜底）" oninput="markSectionDirty('creator')" />
+                  </div>
+                  <div class="field">
+                    <label>主站 / 个人博客 Base URL（联动 Hexo Canonical）</label>
+                    <input id="set-creator-site-url" placeholder="自有博客根域名" oninput="markSectionDirty('creator')" />
+                  </div>
+                </div>
+                <div class="field" style="margin-top:10px;">
+                  <label>跨平台默认 AI 披露策略</label>
+                  <select id="set-creator-ai" onchange="markSectionDirty('creator')">
+                    <option value="none">无声明 (none)</option>
+                    <option value="assisted">AI 辅助创作 (assisted)</option>
+                    <option value="generated">AI 生成 (generated)</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="subcard">
+                <div style="font-weight:700;margin-bottom:10px;">电子书与数字商品默认</div>
+                <div class="override-grid" style="margin-top:0;">
+                  <div class="field">
+                    <label>默认商品货币</label>
+                    <select id="set-commerce-currency" onchange="markSectionDirty('creator')">
+                      <option value="USD">USD（美元，出海 Creem / Gumroad 推荐）</option>
+                      <option value="CNY">CNY（人民币，国内面包多 / 爱发电 / 小报童）</option>
+                      <option value="EUR">EUR（欧元）</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label>默认计费模式</label>
+                    <select id="set-commerce-billing" onchange="markSectionDirty('creator')">
+                      <option value="onetime">一次性买断 (onetime)</option>
+                      <option value="recurring">周期订阅 (recurring)</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+
+              <div class="row">
+                <button class="btn primary" data-action="save-creator-settings">保存全局默认 (⌘S)</button>
+                <span id="creator-save-msg" class="muted"></span>
+              </div>
+            </div>
+          </div>
+
+          <!-- 分区 3：内容源目录 -->
+          <div id="settings-sec-sources" class="card hidden">
+            <div class="section-title">
+              <span>内容源目录（只读扫描，绝不修改原稿）</span>
+              <button class="btn sm" data-action="add-source">+ 添加目录</button>
+            </div>
+            <div class="muted" style="margin-bottom:12px;">
+              填写显示名称和本地目录绝对路径即可，目录 ID 由系统自动维护并去重。保存后自动刷新工作台文章列表。
+            </div>
+            <div id="settings-sources-list"></div>
+            <div class="row" style="margin-top:14px;">
+              <button class="btn primary" data-action="save-sources-settings">保存源目录 (⌘S)</button>
+              <span id="sources-save-msg" class="muted"></span>
+            </div>
+          </div>
+
+          <!-- 分区 4：运行环境与诊断 -->
+          <div id="settings-sec-system" class="stack hidden" style="max-width:760px;">
+            <div class="card">
+              <div class="section-title">
+                <span>浏览器隔离环境</span>
+                <span class="pill">按需开启</span>
+              </div>
+              <label class="row" style="cursor:pointer;font-weight:600;">
+                <input type="checkbox" id="set-use-isolated-chrome" onchange="onToggleIsolatedChrome();markSectionDirty('system')" />
+                <span>启用独立隔离 Chrome 浏览器（关闭时全部走当前日常浏览器）</span>
+              </label>
+              <div class="muted" style="margin-top:4px;">文章同步助手监听本机 9527 端口，请确保仅在一个浏览器里开启「同步桥接」。</div>
+              <div id="isolated-chrome-fields" class="override-grid hidden" style="margin-top:12px;">
                 <div class="field">
-                  <label>独立 Chrome 路径</label>
+                  <label>独立 Chrome 可执行路径</label>
                   <div class="row">
-                    <input id="set-chrome-path" style="flex:1;" placeholder="留空自动检测" oninput="markSettingsDirty()" />
-                    <button class="btn sm" data-action="detect-chrome">重新检测</button>
+                    <input id="set-chrome-path" style="flex:1;" placeholder="留空自动检测" oninput="markSectionDirty('system')" />
+                    <button class="btn sm" data-action="detect-chrome">自动检测</button>
                   </div>
                   <div id="set-chrome-auto-hint" class="muted" style="margin-top:4px;"></div>
                 </div>
-                <div class="field"><label>Chrome Profile 隔离目录</label><input id="set-chrome-profile" oninput="markSettingsDirty()" /></div>
+                <div class="field">
+                  <label>Chrome Profile 隔离目录</label>
+                  <input id="set-chrome-profile" oninput="markSectionDirty('system')" />
+                </div>
               </div>
             </div>
-            <div class="override-grid" style="margin-top:0;">
-              <div class="field"><label>临时编译目录（绝不修改原稿）</label><input id="set-compiled-dir" oninput="markSettingsDirty()" /></div>
-              <div class="field"><label>SQLite 统一数据库路径（只读）</label><div class="muted" style="padding:8px 0;"><code id="set-db-path"></code></div></div>
-              <div class="field"><label>健康探针超时 (ms)</label><input id="set-to-probe" type="number" oninput="markSettingsDirty()" /></div>
-              <div class="field"><label>掘金/Dev.to 写草稿超时 (ms)</label><input id="set-to-juejin" type="number" oninput="markSettingsDirty()" /></div>
-              <div class="field"><label>Wechatsync/微信推送超时 (ms)</label><input id="set-to-ws" type="number" oninput="markSettingsDirty()" /></div>
-              <div class="field"><label>批量任务总截止超时 (ms)</label><input id="set-to-batch" type="number" oninput="markSettingsDirty()" /></div>
+
+            <div class="card">
+              <details id="system-timeouts-details">
+                <summary style="cursor:pointer;font-weight:700;">超时与性能阈值（毫秒，低频高级项）</summary>
+                <div class="override-grid" style="margin-top:12px;">
+                  <div class="field"><label>健康探针超时 (ms)</label><input id="set-to-probe" type="number" oninput="markSectionDirty('system')" /></div>
+                  <div class="field"><label>掘金 / Dev.to 写草稿超时 (ms)</label><input id="set-to-juejin" type="number" oninput="markSectionDirty('system')" /></div>
+                  <div class="field"><label>Wechatsync / 微信推送超时 (ms)</label><input id="set-to-ws" type="number" oninput="markSectionDirty('system')" /></div>
+                  <div class="field"><label>批量任务总截止超时 (ms)</label><input id="set-to-batch" type="number" oninput="markSectionDirty('system')" /></div>
+                </div>
+              </details>
+            </div>
+
+            <div class="card">
+              <details id="system-paths-details">
+                <summary style="cursor:pointer;font-weight:700;">本地缓存与台账路径诊断</summary>
+                <div class="stack" style="margin-top:12px;gap:10px;">
+                  <div class="field">
+                    <label>掘金分类 / 标签白名单缓存路径</label>
+                    <div class="row">
+                      <input id="set-taxonomy-path" style="flex:1;" oninput="markSectionDirty('system')" />
+                      <button id="btn-sync-taxonomy" class="btn sm" data-action="sync-taxonomy">立即刷新白名单</button>
+                    </div>
+                    <div id="set-taxonomy-hint" class="muted" style="margin-top:4px;"></div>
+                  </div>
+                  <div class="field">
+                    <label>临时编译缓存目录（绝不修改原稿）</label>
+                    <input id="set-compiled-dir" oninput="markSectionDirty('system')" />
+                  </div>
+                  <div class="field">
+                    <label>SQLite 统一台账数据库路径（只读）</label>
+                    <div class="row">
+                      <code id="set-db-path" style="flex:1;padding:6px 8px;background:var(--subtle);border:1px solid var(--border);border-radius:6px;word-break:break-all;"></code>
+                      <button class="btn sm" data-action="copy-db-path">复制路径</button>
+                    </div>
+                  </div>
+                </div>
+              </details>
+            </div>
+
+            <div class="row">
+              <button class="btn primary" data-action="save-system-settings">保存环境设置 (⌘S)</button>
+              <span id="system-save-msg" class="muted"></span>
             </div>
           </div>
-        </details>
-      </div>
-
-      <div class="row">
-        <button class="btn primary" data-action="save-settings">保存设置（即时生效）</button>
-        <span id="settings-save-msg" class="muted"></span>
+        </div>
       </div>
     </section>
   </div>
 
+  <!-- 右侧平台配置滑出抽屉（List-to-Drawer） -->
+  <div id="channel-drawer-backdrop" class="drawer-backdrop hidden" data-action="close-drawer"></div>
+  <aside id="channel-drawer" class="drawer hidden" aria-label="平台配置抽屉">
+    <div class="drawer-header">
+      <div>
+        <div id="drawer-title" style="font-weight:700;font-size:16px;">平台配置</div>
+        <div id="drawer-subtitle" class="muted"></div>
+      </div>
+      <button class="btn sm" data-action="close-drawer" aria-label="关闭抽屉">✕</button>
+    </div>
+    <div id="drawer-body" class="drawer-body"></div>
+    <div class="drawer-footer">
+      <button class="btn" data-action="close-drawer">取消</button>
+      <button id="drawer-save-btn" class="btn primary" data-action="save-channel-drawer">保存该平台配置 (⌘S)</button>
+    </div>
+  </aside>
+
   <div id="sticky-save-bar" class="sticky-save-bar hidden">
-    <span>你有未保存的设置修改</span>
+    <span id="sticky-save-text">当前分区有未保存的设置修改</span>
     <button class="btn sm" data-action="discard-settings" style="background:transparent;color:#e2e8f0;border-color:#475569;">放弃修改</button>
-    <button class="btn sm primary" data-action="save-settings">立即保存 (⌘S)</button>
+    <button class="btn sm primary" data-action="save-active-settings">立即保存 (⌘S)</button>
   </div>
 
 <script src="/assets/studio.js" defer></script>

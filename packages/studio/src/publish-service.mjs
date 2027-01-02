@@ -304,6 +304,8 @@ export class PublishService {
       wechat: { ...DEFAULT_PLATFORM_DEFAULTS.wechat, ...(savedDefaults.wechat || {}) },
       devto: { ...DEFAULT_PLATFORM_DEFAULTS.devto, ...(savedDefaults.devto || {}) },
       hexo: { ...DEFAULT_PLATFORM_DEFAULTS.hexo, ...(savedDefaults.hexo || {}) },
+      creator: { ...DEFAULT_PLATFORM_DEFAULTS.creator, ...(savedDefaults.creator || {}) },
+      commerce: { ...DEFAULT_PLATFORM_DEFAULTS.commerce, ...(savedDefaults.commerce || {}) },
     };
 
     const timeouts = { ...DEFAULT_TIMEOUTS, ...(saved.timeouts || {}) };
@@ -316,6 +318,10 @@ export class PublishService {
     const wechatTokenInfo = resolveWechatsyncToken();
     const wechatToken = wechatTokenInfo.token;
     const devtoApiKey = String(process.env.DEVTO_API_KEY || '').trim();
+    const envCred = (envKey) => {
+      const raw = String(process.env[envKey] || '').trim();
+      return { configured: Boolean(raw), preview: maskPreview(raw), source: raw ? 'env' : 'none', envKey };
+    };
 
     return {
       configPath,
@@ -328,17 +334,24 @@ export class PublishService {
           configured: Boolean(juejinCreds.cookie || juejinCreds.token),
           preview: juejinCreds.summary().cookiePreview || juejinCreds.summary().tokenPreview,
           source: juejinCreds.cookie || juejinCreds.token ? 'env' : 'none',
+          envKey: 'JUEJIN_COOKIE',
         },
         wechatsync: {
           configured: Boolean(wechatToken),
           preview: maskPreview(wechatToken),
           source: wechatTokenInfo.source,
+          envKey: 'WECHATSYNC_TOKEN',
         },
         devto: {
           configured: Boolean(devtoApiKey),
           preview: maskPreview(devtoApiKey),
           source: devtoApiKey ? 'env' : 'none',
+          envKey: 'DEVTO_API_KEY',
         },
+        youtube: envCred('YOUTUBE_ACCESS_TOKEN'),
+        creem: envCred('CREEM_API_KEY'),
+        gumroad: envCred('GUMROAD_ACCESS_TOKEN'),
+        leanpub: envCred('LEANPUB_API_KEY'),
       },
     };
   }
@@ -382,6 +395,12 @@ export class PublishService {
     }
     if (patch.defaults && typeof patch.defaults === 'object') {
       const prev = this.store.getSetting('defaults', {}) || {};
+      const rawCreator = { ...DEFAULT_PLATFORM_DEFAULTS.creator, ...(prev.creator || {}), ...(patch.defaults.creator || {}) };
+      const rawCommerce = { ...DEFAULT_PLATFORM_DEFAULTS.commerce, ...(prev.commerce || {}), ...(patch.defaults.commerce || {}) };
+      const allowedCurrencies = new Set(['USD', 'CNY', 'EUR']);
+      const normCurrency = String(rawCommerce.defaultCurrency || 'USD').trim().toUpperCase();
+      const allowedBilling = new Set(['onetime', 'recurring']);
+      const normBilling = String(rawCommerce.defaultBillingType || 'onetime').trim().toLowerCase();
       const next = {
         juejin: { ...DEFAULT_PLATFORM_DEFAULTS.juejin, ...(prev.juejin || {}), ...(patch.defaults.juejin || {}) },
         zhihu: { ...DEFAULT_PLATFORM_DEFAULTS.zhihu, ...(prev.zhihu || {}), ...(patch.defaults.zhihu || {}) },
@@ -389,6 +408,16 @@ export class PublishService {
         wechat: { ...DEFAULT_PLATFORM_DEFAULTS.wechat, ...(prev.wechat || {}), ...(patch.defaults.wechat || {}) },
         devto: { ...DEFAULT_PLATFORM_DEFAULTS.devto, ...(prev.devto || {}), ...(patch.defaults.devto || {}) },
         hexo: { ...DEFAULT_PLATFORM_DEFAULTS.hexo, ...(prev.hexo || {}), ...(patch.defaults.hexo || {}) },
+        creator: {
+          defaultAuthor: String(rawCreator.defaultAuthor || '').trim(),
+          defaultAiDisclosure: ['none', 'assisted', 'generated'].includes(rawCreator.defaultAiDisclosure)
+            ? rawCreator.defaultAiDisclosure
+            : 'none',
+        },
+        commerce: {
+          defaultCurrency: allowedCurrencies.has(normCurrency) ? normCurrency : 'USD',
+          defaultBillingType: allowedBilling.has(normBilling) ? normBilling : 'onetime',
+        },
       };
       this.store.setSetting('defaults', next);
     }
