@@ -227,7 +227,7 @@ test('Bug 1.1 + Bug 2 + Bug 3 + 全形态 Studio API: 失效 taxonomyPath 自动
     assert.equal(recListRes.json.records.length, 1);
     assert.equal(recListRes.json.records[0].title, '第 1 课视频发布');
 
-    // 5. 校验 ui.html 已升级为 6 Tab 全形态中心且无动态 onclick
+    // 5. 校验 ui.html 已升级为 6 Tab 全形态中心 + 4 分区设置与抽屉，且无动态 onclick
     const uiRes = await rawRequest({
       port,
       method: 'GET',
@@ -238,7 +238,91 @@ test('Bug 1.1 + Bug 2 + Bug 3 + 全形态 Studio API: 失效 taxonomyPath 自动
     for (const tabId of ['tab-publish', 'tab-video-social', 'tab-products', 'tab-records', 'tab-logs', 'tab-settings']) {
       assert.ok(uiRes.text.includes(`id="${tabId}"`), `ui.html 应包含 ${tabId}`);
     }
+    for (const setId of ['settings-sec-channels', 'settings-sec-creator', 'settings-sec-sources', 'settings-sec-system', 'channel-drawer']) {
+      assert.ok(uiRes.text.includes(`id="${setId}"`), `ui.html 设置页应包含 ${setId}`);
+    }
     assert.equal(/onclick\s*=/i.test(uiRes.text), false, 'ui.html 不得包含内联 onclick');
+
+    // 6. 设置页重构零回退实证：局部保存隔离 + 新增 creator/commerce 持久化 + 4 个官方 API 只读脱敏体检
+    const prevEnv = {
+      YOUTUBE_ACCESS_TOKEN: process.env.YOUTUBE_ACCESS_TOKEN,
+      CREEM_API_KEY: process.env.CREEM_API_KEY,
+      GUMROAD_ACCESS_TOKEN: process.env.GUMROAD_ACCESS_TOKEN,
+      LEANPUB_API_KEY: process.env.LEANPUB_API_KEY,
+    };
+    const mockSecret = 'pk_test_demo_secret_998877';
+    process.env.YOUTUBE_ACCESS_TOKEN = mockSecret;
+    process.env.CREEM_API_KEY = mockSecret;
+    process.env.GUMROAD_ACCESS_TOKEN = mockSecret;
+    process.env.LEANPUB_API_KEY = mockSecret;
+    try {
+      // 先写入掘金和超时基线，再只局部 patch creator & commerce，验证互不覆盖
+      const basePut = await rawRequest({
+        port,
+        method: 'PUT',
+        reqPath: '/api/settings',
+        headers: authHeaders,
+        body: {
+          defaults: { juejin: { defaultCategory: '后端', defaultTags: ['C++', '架构'] } },
+          timeouts: { probeMs: 6500 },
+        },
+      });
+      assert.equal(basePut.status, 200);
+
+      const scopedPut = await rawRequest({
+        port,
+        method: 'PUT',
+        reqPath: '/api/settings',
+        headers: authHeaders,
+        body: {
+          defaults: {
+            creator: { defaultAuthor: 'PressKit Author', defaultAiDisclosure: 'assisted' },
+            commerce: { defaultCurrency: 'CNY', defaultBillingType: 'recurring' },
+          },
+        },
+      });
+      assert.equal(scopedPut.status, 200);
+      const after = scopedPut.json.settings;
+      // 验证既有配置零回退（掘金、超时、源目录全部完好）
+      assert.equal(after.defaults.juejin.defaultCategory, '后端');
+      assert.deepEqual(after.defaults.juejin.defaultTags, ['C++', '架构']);
+      assert.equal(after.timeouts.probeMs, 6500);
+      assert.equal(after.sources.length, 1);
+      // 验证新增持久化字段生效
+      assert.equal(after.defaults.creator.defaultAuthor, 'PressKit Author');
+      assert.equal(after.defaults.creator.defaultAiDisclosure, 'assisted');
+      assert.equal(after.defaults.commerce.defaultCurrency, 'CNY');
+      assert.equal(after.defaults.commerce.defaultBillingType, 'recurring');
+      // 验证 4 个官方 API 凭据只读脱敏体检（绝不暴露明文且不入库）
+      for (const k of ['youtube', 'creem', 'gumroad', 'leanpub']) {
+        assert.equal(after.credentialsStatus[k].configured, true, `${k} 应识别为已配置`);
+        assert.ok(after.credentialsStatus[k].preview && !after.credentialsStatus[k].preview.includes('demo_secret'), `${k} 预览必须脱敏`);
+      }
+      const rawSettingsBlob = JSON.stringify(service.store.getAllSettings());
+      assert.equal(rawSettingsBlob.includes(mockSecret), false, 'SQLite 中绝不能落盘任何明文密钥');
+    } finally {
+      for (const [k, v] of Object.entries(prevEnv)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
+
+    // 7. 跨重启回读验证：重新实例化 PublishService 读取同一 SQLite DB
+    const reopened = new PublishService({
+      dbPath,
+      sourcesConfigPath: sourcesPath,
+      taxonomyPath: validTaxonomyPath,
+      compiledDir: path.join(tmpDir, 'compiled'),
+    });
+    try {
+      const persisted = await reopened.getSettings();
+      assert.equal(persisted.defaults.creator.defaultAuthor, 'PressKit Author');
+      assert.equal(persisted.defaults.commerce.defaultCurrency, 'CNY');
+      assert.equal(persisted.defaults.commerce.defaultBillingType, 'recurring');
+      assert.equal(persisted.defaults.juejin.defaultCategory, '后端');
+    } finally {
+      reopened.close();
+    }
   } finally {
     await studio.close();
     service.close();

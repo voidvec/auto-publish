@@ -40,6 +40,30 @@ const STATE_LABELS = {
   FAILED: { text: '失败', cls: 'err' },
 };
 
+const CHANNEL_CATALOG = [
+  { id: 'juejin', group: 'article', region: '国内', mode: '官方 API', credKey: 'juejin', envKey: 'JUEJIN_COOKIE', editable: true },
+  { id: 'wechat', group: 'article', region: '国内', mode: '本地脚本 / API', credKey: 'wechat', envKey: '', editable: true },
+  { id: 'zhihu', group: 'article', region: '国内', mode: 'Wechatsync 桥接', credKey: 'wechatsync', envKey: 'WECHATSYNC_TOKEN', editable: true },
+  { id: 'csdn', group: 'article', region: '国内', mode: 'Wechatsync 桥接', credKey: 'wechatsync', envKey: 'WECHATSYNC_TOKEN', editable: true },
+  { id: 'hexo', group: 'article', region: '海外', mode: '本地导出', credKey: null, envKey: '', editable: true },
+  { id: 'devto', group: 'article', region: '海外', mode: '官方 API', credKey: 'devto', envKey: 'DEVTO_API_KEY', editable: true },
+  { id: 'medium', group: 'article', region: '海外', mode: '半自动发布包', credKey: null, envKey: '', editable: false },
+  { id: 'reddit', group: 'article', region: '海外', mode: '半自动发布包', credKey: null, envKey: '', editable: false },
+  { id: 'hn', group: 'article', region: '海外', mode: '半自动发布包', credKey: null, envKey: '', editable: false },
+  { id: 'youtube', group: 'video', region: '海外', mode: '官方 API 骨架', credKey: 'youtube', envKey: 'YOUTUBE_ACCESS_TOKEN', editable: false },
+  { id: 'bilibili', group: 'video', region: '国内', mode: '人工上架包', credKey: null, envKey: '', editable: false },
+  { id: 'douyin', group: 'video', region: '国内', mode: '人工上架包', credKey: null, envKey: '', editable: false },
+  { id: 'wechat_channels', group: 'video', region: '国内', mode: '人工上架包', credKey: null, envKey: '', editable: false },
+  { id: 'xiaohongshu', group: 'video', region: '国内', mode: '人工上架包', credKey: null, envKey: '', editable: false },
+  { id: 'x_twitter', group: 'video', region: '海外', mode: '人工上架包', credKey: null, envKey: '', editable: false },
+  { id: 'creem', group: 'product', region: '海外', mode: '官方 API 骨架', credKey: 'creem', envKey: 'CREEM_API_KEY', editable: false },
+  { id: 'gumroad', group: 'product', region: '海外', mode: '官方 API 骨架', credKey: 'gumroad', envKey: 'GUMROAD_ACCESS_TOKEN', editable: false },
+  { id: 'leanpub', group: 'product', region: '海外', mode: '官方 API 骨架', credKey: 'leanpub', envKey: 'LEANPUB_API_KEY', editable: false },
+  { id: 'mianbaoduo', group: 'product', region: '国内', mode: '人工上架包', credKey: null, envKey: '', editable: false },
+  { id: 'afdian', group: 'product', region: '国内', mode: '人工上架包', credKey: null, envKey: '', editable: false },
+  { id: 'xiaobot', group: 'product', region: '国内', mode: '人工上架包', credKey: null, envKey: '', editable: false },
+];
+
 const state = {
   articles: [],
   sources: [],
@@ -53,6 +77,11 @@ const state = {
   pollTimer: null,
   settings: null,
   settingsDirty: false,
+  settingsSection: 'channels',
+  channelGroupFilter: 'all',
+  drawerPlatform: null,
+  drawerDirty: false,
+  dirtySections: new Set(),
   useIsolatedChrome: false,
   editableSources: [],
   auditLogsCache: [],
@@ -139,18 +168,49 @@ function switchTab(name) {
   if (name === 'settings' && !state.settingsDirty) loadSettings();
 }
 
+function syncStickySaveBar() {
+  const bar = document.getElementById('sticky-save-bar');
+  const txt = document.getElementById('sticky-save-text');
+  if (!bar) return;
+  const inSettings = !document.getElementById('view-settings')?.classList.contains('hidden');
+  const activeDirty = state.dirtySections.has(state.settingsSection);
+  state.settingsDirty = state.dirtySections.size > 0;
+  bar.classList.toggle('hidden', !(inSettings && activeDirty && !state.drawerPlatform));
+  if (txt && activeDirty) {
+    const names = { creator: '创作者与全局默认', sources: '内容源目录', system: '运行环境与诊断' };
+    txt.textContent = `「${names[state.settingsSection] || '当前分区'}」有未保存的设置修改`;
+  }
+}
+
 function discardSettings() {
+  state.dirtySections.clear();
   state.settingsDirty = false;
-  document.getElementById('sticky-save-bar').classList.add('hidden');
+  syncStickySaveBar();
   loadSettings();
   showToast('已放弃未保存的设置修改', 'warn');
 }
 
+function markSectionDirty(sec) {
+  if (sec) state.dirtySections.add(sec);
+  syncStickySaveBar();
+}
+
 function markSettingsDirty() {
-  state.settingsDirty = true;
-  if (!document.getElementById('view-settings').classList.contains('hidden')) {
-    document.getElementById('sticky-save-bar').classList.remove('hidden');
+  markSectionDirty(state.settingsSection || 'sources');
+}
+
+function markDrawerDirty() {
+  state.drawerDirty = true;
+}
+
+function switchSettingsSection(sec) {
+  state.settingsSection = sec || 'channels';
+  for (const k of ['channels', 'creator', 'sources', 'system']) {
+    document.getElementById(`settings-sec-${k}`)?.classList.toggle('hidden', k !== state.settingsSection);
+    document.getElementById(`snav-${k}`)?.classList.toggle('active', k === state.settingsSection);
   }
+  if (state.settingsSection === 'channels') renderChannelsList();
+  syncStickySaveBar();
 }
 
 async function loadPlatforms() {
@@ -1082,14 +1142,271 @@ function onToggleIsolatedChrome() {
   syncIsolatedChromeUi();
 }
 
+function getChannelStatusInfo(ch, s) {
+  const cs = s?.credentialsStatus || {};
+  if (ch.id === 'juejin' && s?.paths?.taxonomyMigratedFrom) {
+    return { kind: 'warn', text: '白名单路径已回退', needsSetup: true };
+  }
+  if (ch.credKey === 'wechat') {
+    const ok = Boolean(state.platformsInfo.wechat?.healthy);
+    return ok ? { kind: 'ok', text: '脚本已就绪', needsSetup: false } : { kind: 'warn', text: '未检测到技能目录', needsSetup: true };
+  }
+  if (ch.credKey && cs[ch.credKey]) {
+    const c = cs[ch.credKey];
+    return c.configured
+      ? { kind: 'ok', text: `已就绪 (${c.preview || '***'})`, needsSetup: false }
+      : { kind: 'warn', text: `缺 ${ch.envKey}`, needsSetup: true };
+  }
+  return { kind: 'neutral', text: '免配直用', needsSetup: false };
+}
+
+function getChannelSummary(ch, s) {
+  const d = s?.defaults || {};
+  if (ch.id === 'juejin') {
+    const tags = (d.juejin?.defaultTags || []).length;
+    return `${d.juejin?.defaultCategory || '未设分类'} · ${tags} 默认标签`;
+  }
+  if (ch.id === 'wechat') {
+    const author = d.wechat?.author || d.creator?.defaultAuthor || '未设作者';
+    return `${d.wechat?.method || 'api'} · ${d.wechat?.theme || 'default'} · ${author}`;
+  }
+  if (ch.id === 'zhihu') {
+    const allow = (d.zhihu?.twoHopAllowlist || []).length;
+    return `AI: ${d.zhihu?.defaultAiDisclosure || 'none'} · ${allow} 域名白名单`;
+  }
+  if (ch.id === 'csdn') {
+    return `${d.csdn?.defaultColumn || '未设专栏'}${d.csdn?.enableTocDefault ? ' · 自动TOC' : ''}`;
+  }
+  if (ch.id === 'hexo') {
+    return d.hexo?.blogCanonicalBaseUrl || d.hexo?.hexoRepoDir || '未配置本地仓库';
+  }
+  if (ch.id === 'devto') {
+    const tags = (d.devto?.defaultTags || []).join(', ') || '无默认标签';
+    return `${d.devto?.defaultSeries || '无系列'} · ${tags}`;
+  }
+  if (ch.group === 'product') {
+    return `${d.commerce?.defaultCurrency || 'USD'} · ${d.commerce?.defaultBillingType === 'recurring' ? '订阅' : '买断'}`;
+  }
+  if (ch.group === 'video') {
+    return d.creator?.defaultAuthor ? `默认署名：${d.creator.defaultAuthor}` : '使用全局默认署名';
+  }
+  return '按文稿自动生成';
+}
+
+function renderChannelsList() {
+  const tbody = document.getElementById('channels-tbody');
+  if (!tbody || !state.settings) return;
+  const s = state.settings;
+  const q = (document.getElementById('channel-search')?.value || '').trim().toLowerCase();
+  const onlyNeeds = Boolean(document.getElementById('channel-needs-setup')?.checked);
+
+  let okCount = 0;
+  let warnCount = 0;
+  let freeCount = 0;
+  for (const ch of CHANNEL_CATALOG) {
+    const st = getChannelStatusInfo(ch, s);
+    if (st.kind === 'ok') okCount += 1;
+    else if (st.kind === 'warn') warnCount += 1;
+    else freeCount += 1;
+  }
+  const summaryEl = document.getElementById('channels-health-summary');
+  if (summaryEl) {
+    summaryEl.textContent = `${okCount} 已就绪 · ${warnCount} 待配置 · ${freeCount} 免配直用`;
+  }
+
+  const rows = CHANNEL_CATALOG.filter((ch) => {
+    if (state.channelGroupFilter !== 'all' && ch.group !== state.channelGroupFilter) return false;
+    const st = getChannelStatusInfo(ch, s);
+    if (onlyNeeds && !st.needsSetup) return false;
+    if (q) {
+      const label = (PLATFORM_LABELS[ch.id] || ch.id).toLowerCase();
+      const hay = `${ch.id} ${label} ${ch.envKey || ''} ${ch.mode}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  if (!rows.length) {
+    tbody.innerHTML = '<tr><td colspan="5" class="muted">没有匹配的通道，请清空筛选条件重试。</td></tr>';
+    return;
+  }
+
+  tbody.innerHTML = rows.map((ch) => {
+    const st = getChannelStatusInfo(ch, s);
+    const pillCls = st.kind === 'ok' ? 'ok' : st.kind === 'warn' ? 'warn' : '';
+    return `
+      <tr>
+        <td><strong>${esc(PLATFORM_LABELS[ch.id] || ch.id)}</strong> <span class="muted">${esc(ch.region)}</span></td>
+        <td class="muted">${esc(ch.mode)}</td>
+        <td><span class="pill ${pillCls}">${esc(st.text)}</span></td>
+        <td class="muted">${esc(getChannelSummary(ch, s))}</td>
+        <td><button class="btn sm" data-action="open-channel-drawer" data-platform="${esc(ch.id)}">配置 ›</button></td>
+      </tr>`;
+  }).join('');
+}
+
+function openChannelDrawer(platform) {
+  const ch = CHANNEL_CATALOG.find((x) => x.id === platform);
+  if (!ch || !state.settings) return;
+  const s = state.settings;
+  const d = s.defaults || {};
+  const st = getChannelStatusInfo(ch, s);
+  state.drawerPlatform = platform;
+  state.drawerDirty = false;
+
+  document.getElementById('drawer-title').textContent = `${PLATFORM_LABELS[platform] || platform} 配置`;
+  document.getElementById('drawer-subtitle').textContent = `${ch.region} · ${ch.mode}`;
+
+  const credCls = st.kind === 'ok' ? 'ok' : st.kind === 'warn' ? 'warn' : '';
+  let credHtml = '';
+  if (ch.envKey) {
+    credHtml = `
+      <div class="cred-box ${credCls}">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+          <strong>凭据体检（.env 只读）</strong>
+          <span class="pill ${credCls}">${esc(st.text)}</span>
+        </div>
+        <div class="muted">请在项目根目录 <code>.env</code> 文件中配置 <code>${esc(ch.envKey)}</code>（系统仅读取并脱敏展示，绝不写入数据库）。</div>
+        <div class="row">
+          <button class="btn sm" data-action="copy-text" data-text="${esc(ch.envKey)}=">复制变量名</button>
+          ${platform === 'juejin' ? '<button id="drawer-sync-taxonomy" class="btn sm" data-action="sync-taxonomy">立即刷新掘金白名单</button>' : ''}
+        </div>
+        ${platform === 'juejin' && s.paths?.taxonomyMigratedFrom ? `<div class="muted" style="color:#92400e;">提示：检测到旧仓库白名单路径已失效，已自动回退到当前仓库，建议点击「运行环境与诊断」保存固化。</div>` : ''}
+      </div>`;
+  } else if (ch.id === 'wechat') {
+    credHtml = `
+      <div class="cred-box ${credCls}">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+          <strong>本地技能脚本状态</strong>
+          <span class="pill ${credCls}">${esc(st.text)}</span>
+        </div>
+        <div class="muted">调用本地已安装的 <code>baoyu-post-to-wechat</code>（不内置上游源码）。官方 API 凭据请在技能对应环境文件中配置。</div>
+      </div>`;
+  } else {
+    credHtml = `
+      <div class="cred-box">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+          <strong>合规与接入说明</strong>
+          <span class="pill">免配直用</span>
+        </div>
+        <div class="muted">该平台走「${esc(ch.mode)}」，无需填写账号密码或 Cookie，直接在工作台生成只读发布指南并人工上架即可。</div>
+      </div>`;
+  }
+
+  let formHtml = '';
+  if (platform === 'juejin') {
+    formHtml = `
+      <div class="field"><label>默认分类</label><input id="dr-jj-cat" value="${esc(d.juejin?.defaultCategory || '')}" placeholder="后端" oninput="markDrawerDirty()" /></div>
+      <div class="field"><label>默认标签（逗号分隔，最多 3 个）</label><input id="dr-jj-tags" value="${esc((d.juejin?.defaultTags || []).join(','))}" placeholder="C++,人工智能,后端" oninput="markDrawerDirty()" /></div>`;
+  } else if (platform === 'wechat') {
+    formHtml = `
+      <div class="field">
+        <label>推送模式</label>
+        <select id="dr-wx-method" onchange="markDrawerDirty()">
+          <option value="api" ${(d.wechat?.method || 'api') === 'api' ? 'selected' : ''}>api（官方草稿箱 API，推荐）</option>
+          <option value="remote-api" ${d.wechat?.method === 'remote-api' ? 'selected' : ''}>remote-api（SSH 白名单代理）</option>
+          <option value="browser" ${d.wechat?.method === 'browser' ? 'selected' : ''}>browser（Chrome 自动化）</option>
+        </select>
+      </div>
+      <div class="field">
+        <label>默认排版主题</label>
+        <select id="dr-wx-theme" onchange="markDrawerDirty()">
+          <option value="default" ${(d.wechat?.theme || 'default') === 'default' ? 'selected' : ''}>default</option>
+          <option value="grace" ${d.wechat?.theme === 'grace' ? 'selected' : ''}>grace</option>
+          <option value="simple" ${d.wechat?.theme === 'simple' ? 'selected' : ''}>simple</option>
+          <option value="modern" ${d.wechat?.theme === 'modern' ? 'selected' : ''}>modern</option>
+        </select>
+      </div>
+      <div class="field"><label>技能目录（留空自动搜索 ~/.claude/skills 等）</label><input id="dr-wx-skill-dir" value="${esc(d.wechat?.skillDir || '')}" placeholder="留空自动检测" oninput="markDrawerDirty()" /></div>
+      <details class="subcard">
+        <summary style="cursor:pointer;font-weight:600;">低频高级项（外部演练命令名）</summary>
+        <div class="field" style="margin-top:8px;"><label>外部命令名（Dry-Run 占位）</label><input id="dr-wx-cmd" value="${esc(d.wechat?.command || '')}" oninput="markDrawerDirty()" /></div>
+      </details>`;
+  } else if (platform === 'zhihu') {
+    formHtml = `
+      <div class="field"><label>两跳外链白名单（逗号分隔）</label><input id="dr-zh-allowlist" value="${esc((d.zhihu?.twoHopAllowlist || []).join(','))}" oninput="markDrawerDirty()" /></div>
+      <div class="field">
+        <label>默认 AI 声明</label>
+        <select id="dr-zh-ai" onchange="markDrawerDirty()">
+          <option value="none" ${(d.zhihu?.defaultAiDisclosure || 'none') === 'none' ? 'selected' : ''}>无声明 (none)</option>
+          <option value="assisted" ${d.zhihu?.defaultAiDisclosure === 'assisted' ? 'selected' : ''}>AI 辅助创作 (assisted)</option>
+          <option value="generated" ${d.zhihu?.defaultAiDisclosure === 'generated' ? 'selected' : ''}>AI 生成 (generated)</option>
+        </select>
+      </div>`;
+  } else if (platform === 'csdn') {
+    formHtml = `
+      <div class="field"><label>默认专栏名</label><input id="dr-csdn-col" value="${esc(d.csdn?.defaultColumn || '')}" placeholder="现代 C++20 后端实战" oninput="markDrawerDirty()" /></div>
+      <label class="row muted" style="cursor:pointer;"><input type="checkbox" id="dr-csdn-strip" ${d.csdn?.stripLeadingComments !== false ? 'checked' : ''} onchange="markDrawerDirty()" /> 剥离顶部 <code>&lt;!-- --&gt;</code> 注释</label>
+      <label class="row muted" style="cursor:pointer;"><input type="checkbox" id="dr-csdn-toc" ${d.csdn?.enableTocDefault ? 'checked' : ''} onchange="markDrawerDirty()" /> 文首自动插入 <code>@[toc]</code></label>`;
+  } else if (platform === 'hexo') {
+    formHtml = `
+      <div class="field"><label>Hexo 博客仓库目录（仅写 source/_drafts，绝不自动 push）</label><input id="dr-hexo-repo" value="${esc(d.hexo?.hexoRepoDir || '')}" placeholder="本地 Hexo 仓库路径" oninput="markDrawerDirty()" /></div>
+      <div class="field"><label>自有博客域名（Canonical Base URL）</label><input id="dr-hexo-base-url" value="${esc(d.hexo?.blogCanonicalBaseUrl || '')}" placeholder="自有博客根域名" oninput="markDrawerDirty()" /></div>
+      <div class="field"><label>Permalink 模板</label><input id="dr-hexo-permalink" value="${esc(d.hexo?.permalinkPattern || 'posts/:abbrlink/')}" placeholder="posts/:abbrlink/" oninput="markDrawerDirty()" /></div>`;
+  } else if (platform === 'devto') {
+    formHtml = `
+      <div class="field"><label>默认系列名 (Series)</label><input id="dr-devto-series" value="${esc(d.devto?.defaultSeries || '')}" placeholder="Modern C++20 Backend" oninput="markDrawerDirty()" /></div>
+      <div class="field"><label>默认英文标签（最多 4 个）</label><input id="dr-devto-tags" value="${esc((d.devto?.defaultTags || []).join(','))}" placeholder="cpp,backend,opensource" oninput="markDrawerDirty()" /></div>
+      <div class="field">
+        <label>默认 AI 披露级别</label>
+        <select id="dr-devto-ai" onchange="markDrawerDirty()">
+          <option value="" ${!(d.devto?.defaultAiDisclosure) ? 'selected' : ''}>不传（留空）</option>
+          <option value="no_ai" ${d.devto?.defaultAiDisclosure === 'no_ai' ? 'selected' : ''}>no_ai（纯人工）</option>
+          <option value="some_ai" ${d.devto?.defaultAiDisclosure === 'some_ai' ? 'selected' : ''}>some_ai（AI 辅助）</option>
+          <option value="fully_autonomous" ${d.devto?.defaultAiDisclosure === 'fully_autonomous' ? 'selected' : ''}>fully_autonomous（全自动生成）</option>
+        </select>
+      </div>`;
+  } else {
+    formHtml = `
+      <div class="subcard">
+        <div style="font-weight:600;margin-bottom:6px;">全局默认联动</div>
+        <div class="muted">该平台自动复用「创作者与全局默认」中的默认作者署名（${esc(d.creator?.defaultAuthor || '未设置')}）${ch.group === 'product' ? `与默认商品货币（${esc(d.commerce?.defaultCurrency || 'USD')}）` : ''}。</div>
+      </div>`;
+  }
+
+  document.getElementById('drawer-body').innerHTML = `${credHtml}${formHtml}`;
+  const saveBtn = document.getElementById('drawer-save-btn');
+  if (saveBtn) saveBtn.classList.toggle('hidden', !ch.editable);
+  document.getElementById('channel-drawer-backdrop')?.classList.remove('hidden');
+  document.getElementById('channel-drawer')?.classList.remove('hidden');
+  syncStickySaveBar();
+}
+
+function closeChannelDrawer(force = false) {
+  if (!force && state.drawerDirty) {
+    if (!confirm('当前抽屉有未保存修改，确定放弃并关闭吗？')) return;
+  }
+  state.drawerPlatform = null;
+  state.drawerDirty = false;
+  document.getElementById('channel-drawer-backdrop')?.classList.add('hidden');
+  document.getElementById('channel-drawer')?.classList.add('hidden');
+  syncStickySaveBar();
+}
+
 async function loadSettings() {
   const data = await api('/api/settings');
   const s = data.settings;
   state.settings = s;
+  state.dirtySections.clear();
   state.settingsDirty = false;
-  document.getElementById('sticky-save-bar').classList.add('hidden');
   state.editableSources = (s.sources || []).map((x) => ({ ...x }));
   renderSourcesEditor();
+
+  const srcBadge = document.getElementById('settings-nav-badge-sources');
+  if (srcBadge) srcBadge.textContent = String(state.editableSources.length);
+  const sysBadge = document.getElementById('settings-nav-badge-system');
+  if (sysBadge) sysBadge.classList.toggle('hidden', !s.paths?.taxonomyMigratedFrom);
+
+  const elAuthor = document.getElementById('set-creator-author');
+  if (elAuthor) elAuthor.value = s.defaults?.creator?.defaultAuthor || '';
+  const elSite = document.getElementById('set-creator-site-url');
+  if (elSite) elSite.value = s.defaults?.hexo?.blogCanonicalBaseUrl || '';
+  const elAi = document.getElementById('set-creator-ai');
+  if (elAi) elAi.value = s.defaults?.creator?.defaultAiDisclosure || 'none';
+  const elCur = document.getElementById('set-commerce-currency');
+  if (elCur) elCur.value = s.defaults?.commerce?.defaultCurrency || 'USD';
+  const elBill = document.getElementById('set-commerce-billing');
+  if (elBill) elBill.value = s.defaults?.commerce?.defaultBillingType || 'onetime';
 
   document.getElementById('set-use-isolated-chrome').checked = Boolean(s.paths.useIsolatedChrome);
   state.useIsolatedChrome = Boolean(s.paths.useIsolatedChrome);
@@ -1104,8 +1421,10 @@ async function loadSettings() {
   const taxHint = document.getElementById('set-taxonomy-hint');
   if (taxHint) {
     if (s.paths.taxonomyMigratedFrom) {
-      taxHint.textContent = `已自动从失效旧路径（${s.paths.taxonomyMigratedFrom}）回退到当前仓库路径，建议点击「保存设置」固化。`;
+      taxHint.textContent = `已自动从失效旧路径（${s.paths.taxonomyMigratedFrom}）回退到当前仓库路径，建议点击「保存环境设置」固化。`;
       taxHint.style.color = '#92400e';
+      const pathsDetails = document.getElementById('system-paths-details');
+      if (pathsDetails) pathsDetails.open = true;
     } else {
       taxHint.textContent = '';
       taxHint.style.color = '';
@@ -1114,41 +1433,13 @@ async function loadSettings() {
   document.getElementById('set-compiled-dir').value = s.paths.compiledDir || '';
   document.getElementById('set-db-path').textContent = s.paths.dbPath || '';
 
-  document.getElementById('set-jj-cat').value = s.defaults.juejin.defaultCategory || '';
-  document.getElementById('set-jj-tags').value = (s.defaults.juejin.defaultTags || []).join(',');
-  document.getElementById('set-zh-allowlist').value = (s.defaults.zhihu.twoHopAllowlist || []).join(',');
-  document.getElementById('set-zh-ai').value = s.defaults.zhihu.defaultAiDisclosure || 'none';
-  document.getElementById('set-csdn-col').value = s.defaults.csdn.defaultColumn || '';
-  document.getElementById('set-csdn-strip').checked = s.defaults.csdn.stripLeadingComments !== false;
-  document.getElementById('set-csdn-toc').checked = Boolean(s.defaults.csdn.enableTocDefault);
-  document.getElementById('set-wx-cmd').value = s.defaults.wechat.command || '';
-  document.getElementById('set-wx-method').value = s.defaults.wechat?.method || 'api';
-  document.getElementById('set-wx-theme').value = s.defaults.wechat?.theme || 'default';
-  document.getElementById('set-wx-skill-dir').value = s.defaults.wechat?.skillDir || '';
-  document.getElementById('set-devto-series').value = s.defaults.devto?.defaultSeries || '';
-  document.getElementById('set-devto-tags').value = (s.defaults.devto?.defaultTags || []).join(',');
-  document.getElementById('set-devto-ai').value = s.defaults.devto?.defaultAiDisclosure || '';
-  document.getElementById('set-hexo-repo').value = s.defaults.hexo?.hexoRepoDir || '';
-  document.getElementById('set-hexo-base-url').value = s.defaults.hexo?.blogCanonicalBaseUrl || '';
-  document.getElementById('set-hexo-permalink').value = s.defaults.hexo?.permalinkPattern || 'posts/:abbrlink/';
-
   document.getElementById('set-to-probe').value = s.timeouts.probeMs;
   document.getElementById('set-to-juejin').value = s.timeouts.juejinWriteMs;
   document.getElementById('set-to-ws').value = s.timeouts.wechatsyncMs;
   document.getElementById('set-to-batch').value = s.timeouts.batchDeadlineMs;
 
-  const cs = s.credentialsStatus || {};
-  const setBadge = (id, configured, textOk, textWarn) => {
-    const el = document.getElementById(id);
-    if (!el) return;
-    el.className = `pill ${configured ? 'ok' : 'warn'}`;
-    el.textContent = configured ? textOk : textWarn;
-  };
-  setBadge('cred-badge-juejin', cs.juejin?.configured, `Cookie 已就绪 (${cs.juejin?.preview})`, '未配 JUEJIN_COOKIE');
-  setBadge('cred-badge-wechatsync', cs.wechatsync?.configured, `Token 已就绪 (${cs.wechatsync?.preview})`, '未配 WECHATSYNC_TOKEN');
-  setBadge('cred-badge-devto', cs.devto?.configured, `API Key 已就绪 (${cs.devto?.preview})`, '未配 DEVTO_API_KEY');
-  const wxHealthy = Boolean(state.platformsInfo.wechat?.healthy);
-  setBadge('cred-badge-wechat', wxHealthy, '技能脚本已就绪', '未检测到技能目录');
+  renderChannelsList();
+  syncStickySaveBar();
 }
 
 function renderSourcesEditor() {
@@ -1236,65 +1527,144 @@ async function syncTaxonomyNow() {
   }
 }
 
-async function saveSettings() {
-  const splitCsv = (v) => String(v || '').split(/[、,，\n]+/).map((s) => s.trim()).filter(Boolean);
-  const payload = {
-    sources: state.editableSources,
-    paths: {
-      useIsolatedChrome: document.getElementById('set-use-isolated-chrome').checked,
-      chromeExecutablePath: document.getElementById('set-chrome-path').value.trim(),
-      chromeProfileDir: document.getElementById('set-chrome-profile').value.trim(),
-      taxonomyPath: document.getElementById('set-taxonomy-path').value.trim(),
-      compiledDir: document.getElementById('set-compiled-dir').value.trim(),
-    },
-    defaults: {
-      juejin: {
-        defaultCategory: document.getElementById('set-jj-cat').value.trim(),
-        defaultTags: splitCsv(document.getElementById('set-jj-tags').value),
-      },
-      zhihu: {
-        twoHopAllowlist: splitCsv(document.getElementById('set-zh-allowlist').value),
-        defaultAiDisclosure: document.getElementById('set-zh-ai').value,
-      },
-      csdn: {
-        defaultColumn: document.getElementById('set-csdn-col').value.trim(),
-        stripLeadingComments: document.getElementById('set-csdn-strip').checked,
-        enableTocDefault: document.getElementById('set-csdn-toc').checked,
-      },
-      wechat: {
-        command: document.getElementById('set-wx-cmd').value.trim(),
-        method: document.getElementById('set-wx-method').value,
-        theme: document.getElementById('set-wx-theme').value,
-        skillDir: document.getElementById('set-wx-skill-dir').value.trim(),
-      },
-      devto: {
-        defaultSeries: document.getElementById('set-devto-series').value.trim(),
-        defaultTags: splitCsv(document.getElementById('set-devto-tags').value),
-        defaultAiDisclosure: document.getElementById('set-devto-ai').value,
-      },
-      hexo: {
-        hexoRepoDir: document.getElementById('set-hexo-repo').value.trim(),
-        blogCanonicalBaseUrl: document.getElementById('set-hexo-base-url').value.trim(),
-        permalinkPattern: document.getElementById('set-hexo-permalink').value.trim() || 'posts/:abbrlink/',
-      },
-    },
-    timeouts: {
-      probeMs: Number(document.getElementById('set-to-probe').value),
-      juejinWriteMs: Number(document.getElementById('set-to-juejin').value),
-      wechatsyncMs: Number(document.getElementById('set-to-ws').value),
-      batchDeadlineMs: Number(document.getElementById('set-to-batch').value),
-    },
-  };
+const splitCsvValues = (v) => String(v || '').split(/[、,，\n]+/).map((s) => s.trim()).filter(Boolean);
+
+async function persistSettingsPatch(patch, { msgElId = '', section = '', toastText = '设置已保存并即时生效', reloadArticlesFlag = false } = {}) {
   try {
-    await api('/api/settings', { method: 'PUT', body: JSON.stringify(payload) });
-    state.settingsDirty = false;
-    document.getElementById('sticky-save-bar').classList.add('hidden');
-    document.getElementById('settings-save-msg').textContent = `已保存（${new Date().toLocaleTimeString()}）`;
-    showToast('设置已保存并即时生效', 'ok');
-    await Promise.all([loadPlatforms(), loadArticles()]);
+    const res = await api('/api/settings', { method: 'PUT', body: JSON.stringify(patch) });
+    if (res.settings) state.settings = res.settings;
+    if (section) state.dirtySections.delete(section);
+    if (msgElId) {
+      const el = document.getElementById(msgElId);
+      if (el) el.textContent = `已保存（${new Date().toLocaleTimeString()}）`;
+    }
+    showToast(toastText, 'ok');
+    await loadPlatforms();
+    if (reloadArticlesFlag) await loadArticles();
+    await loadSettings();
+    return true;
   } catch (e) {
     showToast(`保存失败：${e.message}`, 'err');
+    return false;
   }
+}
+
+async function saveChannelDrawer() {
+  const p = state.drawerPlatform;
+  if (!p) return;
+  let defaultsPatch = null;
+  if (p === 'juejin') {
+    defaultsPatch = {
+      juejin: {
+        defaultCategory: document.getElementById('dr-jj-cat')?.value?.trim() || '',
+        defaultTags: splitCsvValues(document.getElementById('dr-jj-tags')?.value),
+      },
+    };
+  } else if (p === 'wechat') {
+    defaultsPatch = {
+      wechat: {
+        method: document.getElementById('dr-wx-method')?.value || 'api',
+        theme: document.getElementById('dr-wx-theme')?.value || 'default',
+        skillDir: document.getElementById('dr-wx-skill-dir')?.value?.trim() || '',
+        command: document.getElementById('dr-wx-cmd')?.value?.trim() || 'baoyu-post-to-wechat',
+      },
+    };
+  } else if (p === 'zhihu') {
+    defaultsPatch = {
+      zhihu: {
+        twoHopAllowlist: splitCsvValues(document.getElementById('dr-zh-allowlist')?.value),
+        defaultAiDisclosure: document.getElementById('dr-zh-ai')?.value || 'none',
+      },
+    };
+  } else if (p === 'csdn') {
+    defaultsPatch = {
+      csdn: {
+        defaultColumn: document.getElementById('dr-csdn-col')?.value?.trim() || '',
+        stripLeadingComments: Boolean(document.getElementById('dr-csdn-strip')?.checked),
+        enableTocDefault: Boolean(document.getElementById('dr-csdn-toc')?.checked),
+      },
+    };
+  } else if (p === 'hexo') {
+    defaultsPatch = {
+      hexo: {
+        hexoRepoDir: document.getElementById('dr-hexo-repo')?.value?.trim() || '',
+        blogCanonicalBaseUrl: document.getElementById('dr-hexo-base-url')?.value?.trim() || '',
+        permalinkPattern: document.getElementById('dr-hexo-permalink')?.value?.trim() || 'posts/:abbrlink/',
+      },
+    };
+  } else if (p === 'devto') {
+    defaultsPatch = {
+      devto: {
+        defaultSeries: document.getElementById('dr-devto-series')?.value?.trim() || '',
+        defaultTags: splitCsvValues(document.getElementById('dr-devto-tags')?.value),
+        defaultAiDisclosure: document.getElementById('dr-devto-ai')?.value || '',
+      },
+    };
+  }
+  if (!defaultsPatch) {
+    closeChannelDrawer(true);
+    return;
+  }
+  const ok = await persistSettingsPatch(
+    { defaults: defaultsPatch },
+    { toastText: `${PLATFORM_LABELS[p] || p} 配置已保存` }
+  );
+  if (ok) closeChannelDrawer(true);
+}
+
+async function saveCreatorSettings() {
+  const siteUrl = document.getElementById('set-creator-site-url')?.value?.trim() || '';
+  await persistSettingsPatch(
+    {
+      defaults: {
+        creator: {
+          defaultAuthor: document.getElementById('set-creator-author')?.value?.trim() || '',
+          defaultAiDisclosure: document.getElementById('set-creator-ai')?.value || 'none',
+        },
+        commerce: {
+          defaultCurrency: document.getElementById('set-commerce-currency')?.value || 'USD',
+          defaultBillingType: document.getElementById('set-commerce-billing')?.value || 'onetime',
+        },
+        hexo: { blogCanonicalBaseUrl: siteUrl },
+      },
+    },
+    { section: 'creator', msgElId: 'creator-save-msg', toastText: '创作者与全局默认已保存' }
+  );
+}
+
+async function saveSourcesSettings() {
+  await persistSettingsPatch(
+    { sources: state.editableSources },
+    { section: 'sources', msgElId: 'sources-save-msg', toastText: '内容源目录已保存并刷新文章列表', reloadArticlesFlag: true }
+  );
+}
+
+async function saveSystemSettings() {
+  await persistSettingsPatch(
+    {
+      paths: {
+        useIsolatedChrome: Boolean(document.getElementById('set-use-isolated-chrome')?.checked),
+        chromeExecutablePath: document.getElementById('set-chrome-path')?.value?.trim() || '',
+        chromeProfileDir: document.getElementById('set-chrome-profile')?.value?.trim() || '',
+        taxonomyPath: document.getElementById('set-taxonomy-path')?.value?.trim() || '',
+        compiledDir: document.getElementById('set-compiled-dir')?.value?.trim() || '',
+      },
+      timeouts: {
+        probeMs: Number(document.getElementById('set-to-probe')?.value),
+        juejinWriteMs: Number(document.getElementById('set-to-juejin')?.value),
+        wechatsyncMs: Number(document.getElementById('set-to-ws')?.value),
+        batchDeadlineMs: Number(document.getElementById('set-to-batch')?.value),
+      },
+    },
+    { section: 'system', msgElId: 'system-save-msg', toastText: '运行环境设置已保存' }
+  );
+}
+
+async function saveActiveSettings() {
+  if (state.drawerPlatform) return saveChannelDrawer();
+  if (state.settingsSection === 'creator') return saveCreatorSettings();
+  if (state.settingsSection === 'sources') return saveSourcesSettings();
+  if (state.settingsSection === 'system') return saveSystemSettings();
 }
 
 async function openInIsolatedBrowser(url) {
@@ -1364,7 +1734,20 @@ document.addEventListener('click', (ev) => {
   else if (action === 'check-source') checkSourceDir(Number(el.dataset.idx));
   else if (action === 'detect-chrome') detectChromeNow();
   else if (action === 'sync-taxonomy') syncTaxonomyNow();
-  else if (action === 'save-settings') withButtonBusy(el, '保存中...', () => saveSettings());
+  else if (action === 'switch-settings-sec') switchSettingsSection(el.dataset.sec || 'channels');
+  else if (action === 'filter-channel-group') {
+    state.channelGroupFilter = el.dataset.group || 'all';
+    document.querySelectorAll('#channel-group-chips .chip').forEach((c) => c.classList.toggle('active', c.dataset.group === state.channelGroupFilter));
+    renderChannelsList();
+  }
+  else if (action === 'open-channel-drawer') openChannelDrawer(el.dataset.platform || '');
+  else if (action === 'close-drawer') closeChannelDrawer(false);
+  else if (action === 'save-channel-drawer') withButtonBusy(el, '保存中...', () => saveChannelDrawer());
+  else if (action === 'save-creator-settings') withButtonBusy(el, '保存中...', () => saveCreatorSettings());
+  else if (action === 'save-sources-settings') withButtonBusy(el, '保存中...', () => saveSourcesSettings());
+  else if (action === 'save-system-settings') withButtonBusy(el, '保存中...', () => saveSystemSettings());
+  else if (action === 'save-active-settings') withButtonBusy(el, '保存中...', () => saveActiveSettings());
+  else if (action === 'copy-db-path') copyText(document.getElementById('set-db-path')?.textContent || '', el);
   else if (action === 'discard-settings') discardSettings();
   else if (action === 'listing-kit-preview') withButtonBusy(el, '生成中...', () => runScopedListingKitPreview(el.dataset.scope || 'video-social'));
   else if (action === 'copy-listing-guide') {
@@ -1610,6 +1993,11 @@ document.addEventListener('keydown', (ev) => {
     }
     return;
   }
+  if (ev.key === 'Escape' && state.drawerPlatform) {
+    ev.preventDefault();
+    closeChannelDrawer(false);
+    return;
+  }
   if (ev.key === 'Escape' && document.activeElement?.id === 'search-input') {
     const search = document.getElementById('search-input');
     if (search.value) {
@@ -1621,9 +2009,9 @@ document.addEventListener('keydown', (ev) => {
   }
   if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 's') {
     const settingsVisible = !document.getElementById('view-settings')?.classList.contains('hidden');
-    if (settingsVisible && state.settingsDirty) {
+    if (settingsVisible && (state.drawerPlatform || state.settingsDirty)) {
       ev.preventDefault();
-      saveSettings();
+      saveActiveSettings();
     }
   }
 });
