@@ -1142,11 +1142,14 @@ export class PublishService {
         }
         const wxMethod = settings.defaults.wechat?.method || 'api';
         if (wxMethod !== 'browser' && !compiled.coverImage && (compiled.images || []).length === 0) {
+          const fallbackCover = path.join(path.dirname(resolved.sourcePath), 'imgs', 'cover.png');
           issues.push({
             level: 'WARN',
             code: 'WECHAT_COVER_RECOMMENDED',
             field: 'coverImage',
-            message: '公众号 API 模式需要封面图：未在文章内检测到封面或配图（将在文章同目录尝试回退 imgs/cover.png）',
+            message: existsSync(fallbackCover)
+              ? '未显式指定封面图，将自动使用同目录 imgs/cover.png 作为公众号封面。'
+              : '公众号 API 模式必须提供封面图：未检测到原稿封面、正文配图或同目录 imgs/cover.png，请在「元信息与封面图微调」中选择或填写封面图后再推送。',
           });
         }
         issues.push(...runProseComplianceChecks(compiled.body, policyCfg));

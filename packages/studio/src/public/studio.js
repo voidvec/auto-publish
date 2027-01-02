@@ -66,14 +66,17 @@ const CHANNEL_CATALOG = [
 
 const state = {
   articles: [],
+  filteredArticles: [],
   sources: [],
   activeSourceId: '',
+  articleStatusFilter: 'all', // 'all' | 'unpushed' | 'pushed' | 'reconcile'
   platformsInfo: {},
   selectedKey: null,
   detail: null,
   workMode: 'domestic', // 'domestic' | 'overseas'
   selectedPlatforms: new Set(),
   lastPreview: null,
+  wbStage: 'select', // 'select' | 'preview_ok' | 'preview_err' | 'pushing' | 'done'
   pollTimer: null,
   settings: null,
   settingsDirty: false,
@@ -218,12 +221,58 @@ async function loadPlatforms() {
   state.platformsInfo = data.platforms || {};
 }
 
+function getArticleRecordFlags(a) {
+  const recs = Object.values(a.records || {}).filter((r) => r && r.state);
+  const hasReconcile = recs.some((r) => r.state === 'PENDING_RECONCILE');
+  const hasPushed = recs.some((r) => r.state === 'DRAFT' || r.state === 'PUBLISHED' || r.state === 'DONE');
+  return { hasReconcile, hasPushed, isUnpushed: !hasPushed && !hasReconcile };
+}
+
 async function loadArticles() {
   const [srcData, artData] = await Promise.all([api('/api/sources'), api('/api/articles')]);
   state.sources = srcData.sources || [];
   state.articles = artData.articles || [];
   renderSourceFilterChips();
   renderArticleList();
+  if (!state.selectedKey) renderEmptyWorkbench();
+}
+
+function renderEmptyWorkbench() {
+  const statsEl = document.getElementById('wb-empty-stats');
+  const recentEl = document.getElementById('wb-empty-recent');
+  if (!statsEl || !recentEl) return;
+  const total = state.articles.length;
+  let unpushed = 0;
+  let reconcile = 0;
+  const unpushedList = [];
+  for (const a of state.articles) {
+    const f = getArticleRecordFlags(a);
+    if (f.hasReconcile) reconcile += 1;
+    if (f.isUnpushed) {
+      unpushed += 1;
+      if (unpushedList.length < 4) unpushedList.push(a);
+    }
+  }
+  statsEl.innerHTML = `
+    <div class="empty-kpi"><div class="muted">已扫描文章</div><div class="empty-kpi-val">${total}</div></div>
+    <div class="empty-kpi"><div class="muted">待首发文章</div><div class="empty-kpi-val" style="color:var(--primary);">${unpushed}</div></div>
+    <div class="empty-kpi"><div class="muted">待人工核验</div><div class="empty-kpi-val" style="color:${reconcile > 0 ? 'var(--warn)' : 'var(--ok)'};">${reconcile}</div></div>`;
+  if (!unpushedList.length) {
+    recentEl.innerHTML = total > 0
+      ? '<div class="muted" style="text-align:center;">所有扫描到的文章均已有发版记录，可在左侧任选一篇更新草稿。</div>'
+      : '<div class="muted" style="text-align:center;">暂无扫描到的 Markdown 文章，请先前往「设置 → 内容源目录」添加本地文章目录。</div>';
+    return;
+  }
+  recentEl.innerHTML = `
+    <div class="section-title" style="margin-bottom:8px;"><span>快速开始（待首发文章）</span><span class="muted">点击即进入工作台</span></div>
+    <div class="stack" style="gap:8px;">${unpushedList.map((a) => `
+      <div class="quick-pick-item" data-action="select-article" data-source-key="${esc(a.sourceKey)}">
+        <div style="min-width:0;">
+          <div style="font-weight:600;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(a.title)}</div>
+          <div class="muted" style="font-family:Consolas,monospace;font-size:11px;">${esc(a.fileName)} · ${esc(a.sourceName)}</div>
+        </div>
+        <button class="btn sm primary" data-action="select-article" data-source-key="${esc(a.sourceKey)}">开始分发 ›</button>
+      </div>`).join('')}</div>`;
 }
 
 function renderSourceFilterChips() {
@@ -248,11 +297,18 @@ function renderArticleList() {
   const q = (document.getElementById('search-input')?.value || '').trim().toLowerCase();
   const list = state.articles.filter((a) => {
     if (state.activeSourceId && a.sourceId !== state.activeSourceId) return false;
+    const flags = getArticleRecordFlags(a);
+    if (state.articleStatusFilter === 'unpushed' && !flags.isUnpushed) return false;
+    if (state.articleStatusFilter === 'pushed' && !flags.hasPushed) return false;
+    if (state.articleStatusFilter === 'reconcile' && !flags.hasReconcile) return false;
     if (q && !a.title.toLowerCase().includes(q) && !a.fileName.toLowerCase().includes(q)) return false;
     return true;
   });
+  state.filteredArticles = list;
+  const cntPill = document.getElementById('article-count-pill');
+  if (cntPill) cntPill.textContent = list.length === state.articles.length ? String(list.length) : `${list.length}/${state.articles.length}`;
   if (list.length === 0) {
-    el.innerHTML = '<div class="muted" style="padding:12px 4px;">没有匹配的文章。可在右上角「设置」中添加或检查文章源目录。</div>';
+    el.innerHTML = '<div class="muted" style="padding:12px 4px;">没有匹配的文章。可切换上方状态筛选或在「设置」中检查文章源目录。</div>';
     return;
   }
   el.innerHTML = list.map((a) => {
@@ -283,6 +339,7 @@ async function selectArticle(sourceKey) {
   clearPollTimer();
   state.selectedKey = sourceKey;
   state.lastPreview = null;
+  state.wbStage = 'select';
   renderArticleList();
   const data = await api(`/api/articles/detail?sourceKey=${encodeURIComponent(sourceKey)}`);
   state.detail = data.detail;
@@ -306,6 +363,7 @@ function setWorkMode(mode) {
   clearPollTimer();
   state.workMode = mode;
   state.lastPreview = null;
+  state.wbStage = 'select';
   if (mode === 'overseas') {
     const overseasRecs = (state.detail?.recommendedPlatforms || []).filter((p) => OVERSEAS_PLATFORMS.includes(p));
     state.selectedPlatforms = new Set(overseasRecs.length > 0 ? overseasRecs : ['devto']);
@@ -323,6 +381,7 @@ function togglePlatform(p) {
   if (state.selectedPlatforms.has(p)) state.selectedPlatforms.delete(p);
   else state.selectedPlatforms.add(p);
   state.lastPreview = null;
+  state.wbStage = 'select';
   if (state.workMode === 'overseas') {
     renderWorkbench();
     if ([...state.selectedPlatforms].some((x) => ['medium', 'reddit', 'hn'].includes(x))) {
@@ -333,6 +392,7 @@ function togglePlatform(p) {
   const card = document.querySelector(`.platform-card[data-platform="${p}"]`);
   if (card) card.classList.toggle('checked', state.selectedPlatforms.has(p));
   updateLiveFieldCounters();
+  syncWorkbenchStatusBar();
 }
 
 function formatBytesKb(bytes) {
@@ -512,6 +572,67 @@ function focusOverridesSection() {
   }
 }
 
+function openArticlePreviewDrawer() {
+  const d = state.detail;
+  if (!d) return;
+  state.drawerPlatform = '__article_preview__';
+  state.drawerDirty = false;
+  const readMins = Math.max(1, Math.round((d.parsed.bodyLength || 0) / 400));
+  document.getElementById('drawer-title').textContent = d.parsed.title || d.fileName;
+  document.getElementById('drawer-subtitle').textContent = `${d.fileName} · ${d.parsed.bodyLength} 字 · 约 ${readMins} 分钟阅读`;
+  const tagsHtml = (d.parsed.tags || []).map((t) => `<span class="pill">${esc(t)}</span>`).join(' ');
+  document.getElementById('drawer-body').innerHTML = `
+    <div class="cred-box">
+      <div class="muted">只读原稿路径：<code>${esc(d.sourcePath)}</code></div>
+      <div class="row" style="flex-wrap:wrap;"><span class="muted">标签：</span>${tagsHtml || '<span class="muted">无</span>'}</div>
+    </div>
+    <div class="preview-box" style="max-height:none;flex:1;">${esc(d.parsed.bodyPreview || '')}</div>`;
+  document.getElementById('drawer-save-btn')?.classList.add('hidden');
+  document.getElementById('channel-drawer-backdrop')?.classList.remove('hidden');
+  document.getElementById('channel-drawer')?.classList.remove('hidden');
+}
+
+function syncWorkbenchStatusBar() {
+  const stepper = document.getElementById('wb-stepper');
+  if (stepper) {
+    const s1 = stepper.querySelector('[data-step="1"]');
+    const s2 = stepper.querySelector('[data-step="2"]');
+    const s3 = stepper.querySelector('[data-step="3"]');
+    const hasSel = state.selectedPlatforms.size > 0;
+    if (s1) s1.className = `wb-step ${hasSel ? 'done' : 'active'}`;
+    if (s2) s2.className = `wb-step ${state.wbStage === 'preview_ok' || state.wbStage === 'pushing' || state.wbStage === 'done' ? 'done' : state.wbStage === 'preview_err' ? 'err' : hasSel ? 'active' : ''}`;
+    if (s3) s3.className = `wb-step ${state.wbStage === 'done' ? 'done' : state.wbStage === 'pushing' || state.wbStage === 'preview_ok' ? 'active' : ''}`;
+  }
+  const dockSel = document.getElementById('wb-dock-selected');
+  const dockPill = document.getElementById('wb-dock-pill');
+  if (dockSel) {
+    const sel = [...state.selectedPlatforms].filter((p) => (state.workMode === 'domestic' ? DOMESTIC_PLATFORMS : OVERSEAS_PLATFORMS).includes(p));
+    dockSel.textContent = sel.length ? `已选 ${sel.length} 个平台：${sel.map((p) => PLATFORM_LABELS[p] || p).join(' / ')}` : '尚未勾选目标平台';
+  }
+  if (dockPill) {
+    if (state.wbStage === 'preview_ok') { dockPill.className = 'pill ok'; dockPill.textContent = '预检通过 ✓ 可推送'; }
+    else if (state.wbStage === 'preview_err') { dockPill.className = 'pill err'; dockPill.textContent = '预检有拦截项'; }
+    else if (state.wbStage === 'pushing') { dockPill.className = 'pill info pulsing'; dockPill.textContent = '推送中...'; }
+    else if (state.wbStage === 'done') { dockPill.className = 'pill ok'; dockPill.textContent = '草稿已就绪'; }
+    else { dockPill.className = 'pill'; dockPill.textContent = '待预检'; }
+  }
+}
+
+function applyQuickPlatformSelection(mode) {
+  const pool = state.workMode === 'overseas' ? OVERSEAS_PLATFORMS : DOMESTIC_PLATFORMS;
+  if (mode === 'all') {
+    state.selectedPlatforms = new Set(pool);
+  } else if (mode === 'none') {
+    state.selectedPlatforms = new Set();
+  } else {
+    const recs = (state.detail?.recommendedPlatforms || []).filter((p) => pool.includes(p));
+    state.selectedPlatforms = new Set(recs.length ? recs : [pool[0]]);
+  }
+  state.lastPreview = null;
+  state.wbStage = 'select';
+  renderWorkbench();
+}
+
 function renderWorkbench() {
   const d = state.detail;
   if (!d) return;
@@ -532,24 +653,35 @@ function renderWorkbench() {
 
   const recs = d.recommendedPlatforms || [];
   const recSummary = recs.map((p) => `<span class="pill info">${esc(PLATFORM_LABELS[p] || p)}</span>`).join(' ');
+  const readMins = Math.max(1, Math.round((d.parsed.bodyLength || 0) / 400));
   const headerHtml = `
     <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;margin-bottom:12px;">
-      <div>
-        <div style="font-weight:700;font-size:16px;margin-bottom:4px;">${esc(d.parsed.title || d.fileName)}</div>
-        <div class="muted" style="margin-bottom:4px;">文件：<code>${esc(d.fileName)}</code> · 来源：${esc(d.sourceName)} · 正文 ${d.parsed.bodyLength} 字</div>
-        <div class="row muted"><span>推荐发布目标：</span>${recSummary}</div>
+      <div style="min-width:0;flex:1;">
+        <div style="font-weight:700;font-size:17px;margin-bottom:4px;line-height:1.35;">${esc(d.parsed.title || d.fileName)}</div>
+        <div class="muted" style="margin-bottom:6px;"><code>${esc(d.fileName)}</code> · ${esc(d.sourceName)} · ${d.parsed.bodyLength} 字 · 约 ${readMins} 分钟阅读</div>
+        <div class="row muted"><span>推荐目标：</span>${recSummary}</div>
       </div>
-      <div class="mode-switch">
-        <button class="mode-btn ${state.workMode === 'domestic' ? 'active' : ''}" data-action="set-mode" data-mode="domestic">国内分发</button>
-        <button class="mode-btn ${state.workMode === 'overseas' ? 'active' : ''}" data-action="set-mode" data-mode="overseas">海外分发</button>
+      <div class="row" style="gap:8px;align-items:center;">
+        <button class="btn sm" data-action="open-article-preview">正文预览</button>
+        <div class="mode-switch">
+          <button class="mode-btn ${state.workMode === 'domestic' ? 'active' : ''}" data-action="set-mode" data-mode="domestic">国内分发</button>
+          <button class="mode-btn ${state.workMode === 'overseas' ? 'active' : ''}" data-action="set-mode" data-mode="overseas">海外分发</button>
+        </div>
       </div>
     </div>
-    <details style="margin-bottom:14px;">
-      <summary class="muted" style="cursor:pointer;">查看原稿路径与正文前 1200 字预览（只读）</summary>
-      <div class="muted" style="margin-top:6px;">路径：<code>${esc(d.sourcePath)}</code></div>
-      <div class="preview-box">${esc(d.parsed.bodyPreview || '')}</div>
-    </details>
+    <div id="wb-stepper" class="wb-stepper">
+      <div class="wb-step" data-step="1"><span class="wb-step-num">1</span><span>选择目标平台</span></div>
+      <div class="wb-step" data-step="2"><span class="wb-step-num">2</span><span>预检与合规校验</span></div>
+      <div class="wb-step" data-step="3"><span class="wb-step-num">3</span><span>推送草稿箱与核验</span></div>
+    </div>
   `;
+
+  const quickSelectHtml = `
+    <div class="row" style="gap:6px;">
+      <button class="btn sm" data-action="select-platforms-rec">推荐</button>
+      <button class="btn sm" data-action="select-platforms-all">全选</button>
+      <button class="btn sm" data-action="select-platforms-none">清空</button>
+    </div>`;
 
   if (state.workMode === 'domestic') {
     const domesticCards = DOMESTIC_PLATFORMS.map((p) => {
@@ -558,6 +690,9 @@ function renderWorkbench() {
       const locked = info.lock?.status === 'LOCKED';
       const dotCls = locked ? 'err' : info.healthy ? 'ok' : 'warn';
       const isChecked = state.selectedPlatforms.has(p);
+      const fixLink = (!info.healthy || locked)
+        ? `<button type="button" class="link-btn" data-action="jump-platform-settings" data-platform="${esc(p)}">去配置 ›</button>`
+        : '';
       return `
         <label class="platform-card ${isChecked ? 'checked' : ''}" data-platform="${p}">
           <div style="display:flex;justify-content:space-between;align-items:center;">
@@ -568,13 +703,16 @@ function renderWorkbench() {
             </span>
             ${rec ? formatStateBadge(rec.state) : ''}
           </div>
-          <div class="muted">${esc(info.detail || '')}</div>
+          <div class="platform-card-foot">
+            <span class="muted" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(info.detail || '')}</span>
+            ${fixLink}
+          </div>
         </label>`;
     }).join('');
 
     wb.innerHTML = `
       ${headerHtml}
-      <div class="section-title"><span>1. 选择要推送的国内平台（草稿箱）</span></div>
+      <div class="section-title"><span>1. 选择要推送的国内平台（草稿箱）</span>${quickSelectHtml}</div>
       <div class="platform-grid">${domesticCards}</div>
 
       <details id="domestic-overrides-details" ${candidates.length > 0 && !initCover ? 'open' : ''} class="subcard" style="margin-bottom:14px;">
@@ -596,14 +734,21 @@ function renderWorkbench() {
         </div>
       </details>
 
-      <div class="actions">
-        <button class="btn" data-action="run-preview">先预检（Dry-Run）</button>
-        <button class="btn primary" data-action="run-push">一键推送到国内草稿箱</button>
-      </div>
       <div id="result-area" class="job-list"></div>
+      <div class="wb-action-dock">
+        <div class="row" style="gap:8px;">
+          <span id="wb-dock-pill" class="pill">待预检</span>
+          <span id="wb-dock-selected" class="muted"></span>
+        </div>
+        <div class="row" style="gap:8px;">
+          <button class="btn" data-action="run-preview">先预检（Dry-Run）</button>
+          <button class="btn primary" data-action="run-push">一键推送草稿 (⌘↵)</button>
+        </div>
+      </div>
     `;
     updateCoverPreviewUi(initCover);
     updateLiveFieldCounters();
+    syncWorkbenchStatusBar();
     return;
   }
 
@@ -735,7 +880,7 @@ function renderWorkbench() {
 
   wb.innerHTML = `
     ${headerHtml}
-    <div class="section-title"><span>1. 选择要发布的海外平台（已按文件名自动勾选推荐目标，可自由加选其他平台）</span></div>
+    <div class="section-title"><span>1. 选择要发布的海外平台（已按文件名自动勾选推荐目标，可自由加选）</span>${quickSelectHtml}</div>
     <div class="platform-grid">${overseasCards}</div>
     <div class="stack">
       ${hexoPanelHtml}
@@ -745,6 +890,7 @@ function renderWorkbench() {
     </div>
   `;
   updateLiveFieldCounters();
+  syncWorkbenchStatusBar();
 }
 
 function syncCanonicalToDevtoInput() {
@@ -766,8 +912,11 @@ async function runPreview() {
       body: JSON.stringify({ sourceKey: state.selectedKey, platforms, overridesByPlatform }),
     });
     state.lastPreview = res.preview;
+    const items = Object.values(res.preview.platforms || {});
+    state.wbStage = items.every((i) => i.ok) ? 'preview_ok' : 'preview_err';
+    syncWorkbenchStatusBar();
     const area = document.getElementById('result-area');
-    area.innerHTML = Object.values(res.preview.platforms).map((item) => `
+    area.innerHTML = items.map((item) => `
       <div class="card" style="padding:12px;">
         <div style="display:flex;justify-content:space-between;align-items:center;">
           <strong>${esc(PLATFORM_LABELS[item.platform])} · 预检${item.ok ? '通过' : '拦截'}</strong>
@@ -777,6 +926,8 @@ async function runPreview() {
         ${renderDiagnosisCard(item.diagnosis, item.platform)}
       </div>`).join('');
   } catch (e) {
+    state.wbStage = 'preview_err';
+    syncWorkbenchStatusBar();
     showToast(`预检失败：${e.message}`, 'err');
   }
 }
@@ -793,6 +944,8 @@ async function runPush(dryRun = false) {
       });
       state.lastPreview = pv.preview;
     }
+    state.wbStage = 'pushing';
+    syncWorkbenchStatusBar();
     const started = await api('/api/push', {
       method: 'POST',
       body: JSON.stringify({
@@ -806,6 +959,8 @@ async function runPush(dryRun = false) {
     showToast('已提交草稿推送任务', 'ok');
     pollBatch(started.batchId);
   } catch (e) {
+    state.wbStage = 'preview_err';
+    syncWorkbenchStatusBar();
     showToast(`推送失败：${e.message}`, 'err');
   }
 }
@@ -838,6 +993,8 @@ function pollBatch(batchId) {
         const jobs = data.jobs || [];
         const okCount = jobs.filter((j) => j.stage === 'DONE' || j.stage === 'SKIPPED').length;
         const failCount = jobs.length - okCount;
+        state.wbStage = failCount > 0 ? 'preview_err' : 'done';
+        syncWorkbenchStatusBar();
         showToast(
           failCount > 0 ? `推送完成：${okCount} 成功，${failCount} 需处理` : `推送完成：${okCount} 个平台草稿已就绪`,
           failCount > 0 ? 'warn' : 'ok'
@@ -1709,7 +1866,24 @@ document.addEventListener('click', (ev) => {
     renderSourceFilterChips();
     renderArticleList();
   }
+  else if (action === 'filter-article-status') {
+    state.articleStatusFilter = el.dataset.status || 'all';
+    document.querySelectorAll('#article-status-chips .chip').forEach((c) => c.classList.toggle('active', c.dataset.status === state.articleStatusFilter));
+    renderArticleList();
+  }
   else if (action === 'select-article') selectArticle(el.dataset.sourceKey || '');
+  else if (action === 'open-article-preview') openArticlePreviewDrawer();
+  else if (action === 'select-platforms-rec') applyQuickPlatformSelection('rec');
+  else if (action === 'select-platforms-all') applyQuickPlatformSelection('all');
+  else if (action === 'select-platforms-none') applyQuickPlatformSelection('none');
+  else if (action === 'jump-platform-settings') {
+    ev.preventDefault();
+    ev.stopPropagation();
+    const plat = el.dataset.platform || '';
+    switchTab('settings');
+    switchSettingsSection('channels');
+    Promise.resolve(state.settings ? null : loadSettings()).then(() => openChannelDrawer(plat));
+  }
   else if (action === 'jump-article') {
     switchTab('publish');
     selectArticle(el.dataset.sourceKey || '');
@@ -2005,6 +2179,27 @@ document.addEventListener('keydown', (ev) => {
       renderArticleList();
     }
     search.blur();
+    return;
+  }
+  const publishVisible = !document.getElementById('view-publish')?.classList.contains('hidden');
+  if (publishVisible && !inInput && !state.drawerPlatform && (ev.key === 'ArrowDown' || ev.key === 'ArrowUp')) {
+    const list = state.filteredArticles || [];
+    if (list.length > 0) {
+      ev.preventDefault();
+      const idx = list.findIndex((a) => a.sourceKey === state.selectedKey);
+      const nextIdx = ev.key === 'ArrowDown'
+        ? (idx < 0 ? 0 : Math.min(list.length - 1, idx + 1))
+        : (idx <= 0 ? 0 : idx - 1);
+      if (list[nextIdx] && list[nextIdx].sourceKey !== state.selectedKey) {
+        selectArticle(list[nextIdx].sourceKey);
+      }
+    }
+    return;
+  }
+  if (publishVisible && (ev.ctrlKey || ev.metaKey) && ev.key === 'Enter' && state.selectedKey) {
+    ev.preventDefault();
+    if (state.wbStage === 'preview_ok') runPush(false);
+    else runPreview();
     return;
   }
   if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 's') {
