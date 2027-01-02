@@ -75,6 +75,28 @@ test('Bug 1.2: WechatDraftAdapter api 模式未解析出 media_id 时抛出 Reco
         return true;
       }
     );
+
+    // 报错信息中必须剥离超长 "Command failed: ..." 命令行前缀，保留真实 stderr 错误原因
+    const longCmd = `Command failed: ${'x'.repeat(420)}\nError: actual wechat api failure reason`;
+    await assert.rejects(
+      () =>
+        adapter.pushDraft({
+          markdownPath: mdPath,
+          title: '报错透出测试',
+          dryRun: false,
+          execImpl: async () => {
+            const e = new Error(longCmd);
+            e.stderr = 'Error: cover image missing or invalid media_id';
+            throw e;
+          },
+        }),
+      (err) => {
+        assert.equal(err.code, 'WECHAT_PUSH_FAILED');
+        assert.ok(err.message.includes('cover image missing or invalid media_id'), '应保留真实 stderr 而非只剩 Command failed 命令行');
+        assert.equal(err.message.includes('Command failed:'), false, '不应被超长 Command failed 命令行占满报错');
+        return true;
+      }
+    );
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true });
   }

@@ -28,19 +28,32 @@
     <!-- 1. 文章分发工作台 -->
     <section id="view-publish" class="workspace">
       <div class="card sidebar-card">
-        <div class="section-title">
-          <span>文章列表</span>
+        <div class="section-title" style="margin-bottom:8px;">
+          <span class="row" style="gap:6px;">
+            <span>文章列表</span>
+            <span id="article-count-pill" class="pill mono-num" style="font-size:11px;padding:1px 7px;">0</span>
+          </span>
           <button class="btn sm" data-action="refresh-articles">刷新</button>
         </div>
         <div id="source-filter-chips" class="filter-chips"></div>
-        <input id="search-input" class="search-box" placeholder="搜索文件名或标题... (Ctrl/⌘+K)" oninput="renderArticleList()" />
+        <div id="article-status-chips" class="filter-chips" style="margin-bottom:8px;">
+          <button class="chip active" data-action="filter-article-status" data-status="all">全部</button>
+          <button class="chip" data-action="filter-article-status" data-status="unpushed">未推送</button>
+          <button class="chip" data-action="filter-article-status" data-status="pushed">已有草稿</button>
+          <button class="chip" data-action="filter-article-status" data-status="reconcile">待核验</button>
+        </div>
+        <input id="search-input" class="search-box" placeholder="搜索文件名或标题... (⌘K · ↑↓ 切换)" oninput="renderArticleList()" />
         <div id="article-list" class="article-list"><div class="muted">加载中...</div></div>
       </div>
 
       <div class="card" id="workbench">
-        <div style="padding:28px 12px;text-align:center;">
-          <div style="font-size:15px;font-weight:700;margin-bottom:6px;">从左侧选一篇文章开始</div>
-          <div class="muted">系统会自动区分「国内分发（掘金/知乎/CSDN/公众号）」与「海外分发（Hexo → Dev.to → CopyPack）」，绝不修改你的本地原稿。</div>
+        <div id="workbench-empty" style="padding:20px 8px;">
+          <div style="text-align:center;margin-bottom:18px;">
+            <div style="font-size:16px;font-weight:700;margin-bottom:6px;">从左侧选一篇文章开始分发</div>
+            <div class="muted">系统自动识别「国内分发」与「海外分发」，严格只读原稿，先预检再推草稿箱。</div>
+          </div>
+          <div id="wb-empty-stats" class="empty-kpi-grid"></div>
+          <div id="wb-empty-recent" style="margin-top:16px;"></div>
         </div>
       </div>
     </section>

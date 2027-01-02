@@ -246,25 +246,56 @@ const WECHAT_AUTH_ERRCODE_PATTERN =
 const WECHAT_SUCCESS_OUTPUT_ERRCODE_PATTERN =
   /"errcode"\s*:\s*(?:40164|40001|40013|40125)\b|\berrcode\s*[:=]\s*(?:40164|40001|40013|40125)\b/i;
 
+function extractReadableWechatError(err) {
+  const stderr = redactSecrets(String(err?.stderr || '').trim());
+  const stdout = redactSecrets(String(err?.stdout || '').trim());
+  const rawMsg = redactSecrets(String(err?.message || '').trim());
+  // Node execFile prefixes err.message with the full command line ("Command failed: <400+ chars>\n<stderr>").
+  // Strip that long command-line header so the actual failure reason from stderr/stdout is never truncated away.
+  const strippedMsg = rawMsg.replace(/^Command failed:[^\n]*\n?/i, '').trim();
+  const preferred = [stderr, stdout].filter(Boolean).join('\n').trim() || strippedMsg || rawMsg;
+  if (preferred.length <= 800) return preferred;
+  return `...${preferred.slice(-790)}`;
+}
+
 function classifyWechatExecError(err) {
   const combined = redactSecrets(
-    [err?.message, err?.stderr, err?.stdout].filter(Boolean).join('\n')
+    [err?.stderr, err?.stdout, err?.message].filter(Boolean).join('\n')
   );
+  const detail = extractReadableWechatError(err);
 
   if (WECHAT_IP_ERRCODE_PATTERN.test(combined)) {
     return new PolicyBlockedError(
-      `微信公众号接口拒绝当前出口 IP（errcode 40164）：请在公众号后台添加 IP 白名单或改用 remote-api 模式。\n${combined.slice(0, 300)}`,
+      `微信公众号接口拒绝当前出口 IP（errcode 40164）：请在公众号后台添加 IP 白名单或改用 remote-api 模式。\n${detail}`,
       [{ level: 'ERROR', code: 'WECHAT_IP_NOT_ALLOWLISTED', field: 'wechat', message: '出口 IP 不在微信公众号白名单内' }]
     );
   }
   if (WECHAT_AUTH_ERRCODE_PATTERN.test(combined)) {
-    return new AuthError(`微信公众号 API 凭据无效或缺失：${combined.slice(0, 300)}`, {
+    return new AuthError(`微信公众号 API 凭据无效或缺失：${detail}`, {
       code: 'WECHAT_AUTH_FAILED',
     });
   }
+  if (/"errcode"\s*:\s*45003\b|\berrcode\s*[:=]\s*45003\b|title\s*size\s*out\s*of\s*limit/i.test(combined)) {
+    return new PolicyBlockedError(
+      `微信公众号标题超过 64 字节上限（errcode 45003），请在工作台缩短标题后重试。\n${detail}`,
+      [{ level: 'ERROR', code: 'WECHAT_TITLE_TOO_LONG', field: 'title', message: '微信公众号标题超过 64 字节上限' }]
+    );
+  }
+  if (/"errcode"\s*:\s*45004\b|\berrcode\s*[:=]\s*45004\b|description\s*size\s*out\s*of\s*limit/i.test(combined)) {
+    return new PolicyBlockedError(
+      `微信公众号摘要超过 120 字节上限（errcode 45004），请在工作台缩短摘要后重试。\n${detail}`,
+      [{ level: 'ERROR', code: 'WECHAT_DIGEST_TOO_LONG', field: 'brief', message: '微信公众号摘要超过 120 字节上限' }]
+    );
+  }
+  if (/No cover image|cover image.*required/i.test(combined)) {
+    return new PolicyBlockedError(
+      `微信公众号 API 模式必须提供封面图：请在工作台「元信息与封面图微调」中选择或填写封面图，或在正文中包含配图。\n${detail}`,
+      [{ level: 'ERROR', code: 'WECHAT_COVER_REQUIRED', field: 'coverImage', message: '微信公众号 API 模式缺少封面图' }]
+    );
+  }
   if (/ENOENT|not\s*recognized|command\s*not\s*found/i.test(combined)) {
     return new PublishCoreError(
-      `未找到 bun 运行时或 baoyu-post-to-wechat 入口：请确认已安装 bun 并配置技能目录。\n${combined.slice(0, 240)}`,
+      `未找到 bun 运行时或 baoyu-post-to-wechat 入口：请确认已安装 bun 并配置技能目录。\n${detail}`,
       { code: 'WECHAT_SKILL_NOT_FOUND', exitCode: EXIT_CODES.ERROR }
     );
   }
@@ -274,7 +305,7 @@ function classifyWechatExecError(err) {
       { code: 'WECHAT_TIMEOUT_RECONCILE' }
     );
   }
-  return new PublishCoreError(`微信公众号草稿推送失败：${combined.slice(0, 300)}`, {
+  return new PublishCoreError(`微信公众号草稿推送失败：${detail}`, {
     code: 'WECHAT_PUSH_FAILED',
     exitCode: EXIT_CODES.ERROR,
   });
